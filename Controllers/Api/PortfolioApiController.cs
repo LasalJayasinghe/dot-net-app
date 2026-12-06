@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using dotnetApp.Application.Dtos;
 using dotnetApp.Application.Services;
+using dotnetApp.Application.Services.Assets;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -60,7 +61,7 @@ public class PortfolioApiController : ControllerBase
     // ─────────────────────────────────────────────────────────────────────────
 
     /// <summary>List all portfolios for the current user.</summary>
-    /// <param name="type">Optional filter: "Stocks" or "Crypto"</param>
+    /// <param name="type">Optional filter: "Stocks", "Crypto", "Metals" or "Forex"</param>
     [HttpGet]
     public async Task<IActionResult> GetPortfolios([FromQuery] string? type = null)
     {
@@ -129,7 +130,16 @@ public class PortfolioApiController : ControllerBase
 
         if (!ModelState.IsValid) return BadRequest(ModelState);
 
-        var validCurrencies = new[] { "LKR", "USDT", "USD" };
+        if (!Enum.IsDefined(req.Type))
+            return BadRequest(new { message = "Type must be Stocks, Crypto, Metals or Forex." });
+
+        // Stocks / Crypto keep accepting the original three currencies (existing clients send these);
+        // the newer classes use the currencies their prices can be converted to.
+        var validCurrencies = req.Type is PortfolioType.Stocks or PortfolioType.Crypto
+            ? new[] { "LKR", "USDT", "USD" }
+            : AssetClassRegistry.For(req.Type).BaseCurrencies.ToArray();
+        if (string.IsNullOrWhiteSpace(req.BaseCurrency))
+            req.BaseCurrency = AssetClassRegistry.For(req.Type).DefaultBaseCurrency;
         if (!validCurrencies.Contains(req.BaseCurrency.ToUpperInvariant()))
             return BadRequest(new { message = $"BaseCurrency must be one of: {string.Join(", ", validCurrencies)}" });
 
@@ -338,8 +348,10 @@ public class PortfolioApiController : ControllerBase
                 return BadRequest("No valid holdings were extracted from the file. Ensure it is an ATrad Online Client Portfolio report.");
             }
 
-            await _portfolioService.SyncHoldingsAsync(id, userId, parsedHoldings);
-            return Ok(new { Count = parsedHoldings.Count });
+            // Applied as ledger entries (buys / adjustments), not a wipe-and-replace.
+            var (success, message, result) = await _portfolioService.SyncHoldingsAsync(id, userId, parsedHoldings);
+            if (!success) return message == "Portfolio not found." ? NotFound(new { message }) : BadRequest(new { message });
+            return Ok(result);
         }
         catch (Exception ex)
         {

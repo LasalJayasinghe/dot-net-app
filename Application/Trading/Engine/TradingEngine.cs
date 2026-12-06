@@ -18,6 +18,8 @@ namespace dotnetApp.Application.Trading.Engine;
 public sealed class TradingEngine : BackgroundService
 {
     private static readonly TimeSpan FundingPollInterval = TimeSpan.FromMinutes(5);
+    /// <summary>How often dynamic-universe strategies (e.g. "top 50 USDT pairs") get their pair pool re-resolved.</summary>
+    private static readonly TimeSpan UniverseRefreshInterval = TimeSpan.FromHours(24);
 
     private readonly ILogger<TradingEngine> _logger;
     private readonly BinanceMarketClient _market;
@@ -31,6 +33,11 @@ public sealed class TradingEngine : BackgroundService
     private readonly Dictionary<string, BotRunner[]> _tradeRoutes = new();
     private readonly Dictionary<string, BotRunner[]> _fundingRoutes = new();
     private readonly ConcurrentDictionary<string, decimal> _lastPrice = new();
+
+    // The stream is restarted (with a new subscription list) when a dynamic universe changes.
+    private readonly ConcurrentDictionary<string, DateTime> _listedAt = new(StringComparer.Ordinal);
+    private CancellationTokenSource? _streamCts;
+    private Task _streamTask = Task.CompletedTask;
 
     public TradingEngine(IEnumerable<ITradingStrategy> strategies, IConfiguration config,
         IHttpClientFactory http, ILogger<TradingEngine> logger)
@@ -77,9 +84,15 @@ public sealed class TradingEngine : BackgroundService
     {
         await Task.Yield(); // don't block host startup
 
+        // Dynamic universes (e.g. top-N USDT pairs) are resolved before subscribing.
+        foreach (var (bot, pool) in await ResolveUniversesAsync(ct))
+            lock (bot.Sync) ((IDynamicUniverseStrategy)bot.Strategy).SetPool(pool);
+        RebuildRoutes();
+
         // Start streaming first so nothing is missed while warming up; stale candles are de-duplicated.
-        var streamTask = _market.RunStreamAsync(BuildStreamList(), _events.Writer, ct);
+        StartStream(ct);
         var fundingTask = _fundingRoutes.Count > 0 ? PollFundingAsync(ct) : Task.CompletedTask;
+        var universeTask = Bots.Any(b => b.Strategy is IDynamicUniverseStrategy) ? RefreshUniversesAsync(ct) : Task.CompletedTask;
 
         await WarmupAsync(ct);
         await CaptureBtcBenchmarksAsync(ct);
@@ -100,7 +113,99 @@ public sealed class TradingEngine : BackgroundService
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
 
-        await Task.WhenAll(Swallow(streamTask), Swallow(fundingTask));
+        _streamCts?.Cancel();
+        await Task.WhenAll(Swallow(_streamTask), Swallow(fundingTask), Swallow(universeTask));
+    }
+
+    // ── Dynamic universes ────────────────────────────────────────────────────
+
+    private void StartStream(CancellationToken ct)
+    {
+        _streamCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _streamTask = _market.RunStreamAsync(BuildStreamList(), _events.Writer, _streamCts.Token);
+    }
+
+    /// <summary>Top pairs for each dynamic-universe bot (plus whatever it must keep, e.g. held pairs).</summary>
+    private async Task<List<(BotRunner Bot, IReadOnlyList<string> Pool)>> ResolveUniversesAsync(CancellationToken ct)
+    {
+        var result = new List<(BotRunner, IReadOnlyList<string>)>();
+        foreach (var bot in Bots)
+        {
+            if (bot.Strategy is not IDynamicUniverseStrategy dyn) continue;
+            try
+            {
+                var req = dyn.Universe;
+                var top = await _market.GetTopSymbolsAsync(req.Quote, req.PoolSize, req.ExcludeBases, ct);
+                List<string> required;
+                lock (bot.Sync) required = dyn.RequiredSymbols().ToList();
+                var pool = top.Union(required).Distinct(StringComparer.Ordinal).ToList();
+
+                // Listing dates never change, so each pair is looked up once per process.
+                foreach (var symbol in pool.Where(s => !_listedAt.ContainsKey(s)))
+                {
+                    try
+                    {
+                        if (await _market.GetListingDateAsync(symbol, ct) is { } listed) _listedAt[symbol] = listed;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _logger.LogDebug(ex, "Listing date lookup failed for {Symbol}.", symbol);
+                    }
+                }
+                var dates = new Dictionary<string, DateTime>(_listedAt, StringComparer.Ordinal);
+                lock (bot.Sync) dyn.SetListingDates(dates);
+                result.Add((bot, pool));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Universe lookup failed for bot {Bot}; keeping its current pairs.", bot.Strategy.Id);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Daily: re-resolve the pools; changes are applied on the event thread (see <see cref="UniverseEvent"/>).</summary>
+    private async Task RefreshUniversesAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(UniverseRefreshInterval);
+        while (await timer.WaitForNextTickAsync(ct))
+        {
+            var pools = await ResolveUniversesAsync(ct);
+            if (pools.Count > 0) _events.Writer.TryWrite(new UniverseEvent(pools));
+        }
+    }
+
+    private sealed record UniverseEvent(List<(BotRunner Bot, IReadOnlyList<string> Pool)> Pools) : MarketEvent;
+
+    private async Task ApplyUniverseAsync(UniverseEvent ue, CancellationToken ct)
+    {
+        var before = _candleRoutes.Keys.ToHashSet();
+        foreach (var (bot, pool) in ue.Pools)
+            lock (bot.Sync) ((IDynamicUniverseStrategy)bot.Strategy).SetPool(pool);
+        RebuildRoutes();
+
+        var added = _candleRoutes.Keys.Where(f => !before.Contains(f)).ToList();
+        var removed = before.Count(f => !_candleRoutes.ContainsKey(f));
+        if (added.Count == 0 && removed == 0) return;
+
+        _logger.LogInformation("Universe changed: +{Added} / −{Removed} feeds; re-subscribing.", added.Count, removed);
+        _streamCts?.Cancel();
+        await Swallow(_streamTask);
+        StartStream(ct);
+
+        // New pairs need history before they trade (replayed as warm-up: indicators only, no orders).
+        foreach (var feed in added)
+        {
+            try
+            {
+                foreach (var c in await _market.GetClosedCandlesAsync(feed, _warmup.GetValueOrDefault(feed, 100) + 1, null, null, ct))
+                    DispatchCandle(feed, c, warmup: true);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Warm-up failed for new feed {Feed}.", feed);
+            }
+        }
     }
 
     private async Task WarmupAsync(CancellationToken ct)
@@ -206,6 +311,10 @@ public sealed class TradingEngine : BackgroundService
     {
         switch (ev)
         {
+            case UniverseEvent ue:
+                await ApplyUniverseAsync(ue, ct);
+                break;
+
             case CandleEvent ce:
                 var feed = new CandleFeed(ce.Candle.Symbol, ce.Interval);
                 if (!_candleRoutes.ContainsKey(feed)) return;
@@ -287,6 +396,15 @@ public sealed class TradingEngine : BackgroundService
     }
 
     // ── Setup ────────────────────────────────────────────────────────────────
+
+    private void RebuildRoutes()
+    {
+        _candleRoutes.Clear();
+        _depthRoutes.Clear();
+        _tradeRoutes.Clear();
+        _fundingRoutes.Clear();
+        BuildRoutes();
+    }
 
     private void BuildRoutes()
     {

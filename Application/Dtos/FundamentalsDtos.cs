@@ -33,6 +33,12 @@ public class StockFundamentalsDto
 
     // ── Ownership & market ──
     public FundamentalValueDto PublicFloatPercent { get; set; } = new();
+
+    /// <summary>Interest-bearing borrowings ÷ total equity (latest balance sheet).</summary>
+    public FundamentalValueDto DebtToEquity { get; set; } = new();
+
+    /// <summary>Total liabilities ÷ total equity — for banks and finance companies this is mostly deposits.</summary>
+    public FundamentalValueDto LiabilitiesToEquity { get; set; } = new();
     public decimal? MarketCap { get; set; }
     public long? SharesInIssue { get; set; }
     public decimal? BetaAspi { get; set; }

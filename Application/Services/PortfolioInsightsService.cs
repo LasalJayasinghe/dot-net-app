@@ -26,6 +26,9 @@ public class PortfolioInsightsService
         _logger = logger;
     }
 
+    /// <summary>cse.lk chart requests in flight at once — enough to hide latency, polite to a public site.</summary>
+    private const int HistoryConcurrency = 4;
+
     public async Task<PortfolioInsightsDto?> GetInsightsAsync(string userId, int portfolioId, CancellationToken ct = default)
     {
         var portfolio = await _db.Portfolios
@@ -42,21 +45,30 @@ public class PortfolioInsightsService
             .Select(g => (Symbol: g.Key, Quantity: g.Sum(h => h.Quantity)))
             .ToList();
 
-        // Sequential on purpose: StockService shares this request's DbContext (not thread-safe).
-        foreach (var (symbol, _) in holdings)
+        // Price histories come from cse.lk (cached 30 min). Cold, one at a time took ~2.6 s for 8 holdings;
+        // 4 in flight takes ~0.7 s. Warming the stock-id map first means the parallel part never touches
+        // the request's DbContext (which isn't thread-safe) — only the memory cache and HttpClient.
+        await _stocks.EnsureStockIdsAsync();
+        using var gate = new SemaphoreSlim(HistoryConcurrency);
+        var signals = await Task.WhenAll(holdings.Select(async h =>
         {
-            ct.ThrowIfCancellationRequested();
+            await gate.WaitAsync(ct);
             try
             {
-                var history = await _stocks.GetPriceHistoryAsync(symbol, "1Y");
-                result.Signals.Add(BuildSignals(symbol, history ?? new List<dotnetApp.Application.Dtos.PriceHistoryPointDto>()));
+                var history = await _stocks.GetPriceHistoryAsync(h.Symbol, "1Y");
+                return BuildSignals(h.Symbol, history ?? new List<dotnetApp.Application.Dtos.PriceHistoryPointDto>());
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _logger.LogWarning(ex, "Signals failed for {Symbol}", symbol);
-                result.Signals.Add(new HoldingSignalsDto { Symbol = symbol });
+                _logger.LogWarning(ex, "Signals failed for {Symbol}", h.Symbol);
+                return new HoldingSignalsDto { Symbol = h.Symbol };
             }
-        }
+            finally
+            {
+                gate.Release();
+            }
+        }));
+        result.Signals.AddRange(signals);
 
         result.UpcomingDividends = await GetUpcomingDividendsAsync(holdings, ct);
         result.ExpectedDividendIncome = Math.Round(result.UpcomingDividends.Sum(d => d.ExpectedPayout), 2);

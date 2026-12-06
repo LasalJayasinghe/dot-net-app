@@ -70,6 +70,18 @@ public class CseFinancialReport
 
     [Column(TypeName = "decimal(9,4)")] public decimal? PublicFloatPercent { get; set; }
 
+    // ── Leverage (statement of financial position, current period) ──
+    [MaxLength(10)] public string? LeverageEntity { get; set; }
+
+    /// <summary>Verified when total assets = liabilities + equity in the column the figures came from.</summary>
+    public FundamentalStatus LeverageStatus { get; set; }
+
+    /// <summary>Interest-bearing borrowings ÷ total equity. Null when the balance sheet lists no borrowings.</summary>
+    [Column(TypeName = "decimal(18,4)")] public decimal? DebtToEquity { get; set; }
+
+    /// <summary>Total liabilities ÷ total equity.</summary>
+    [Column(TypeName = "decimal(18,4)")] public decimal? LiabilitiesToEquity { get; set; }
+
     /// <summary>Bumped when the extractor improves, so older rows are re-read.</summary>
     public int ExtractorVersion { get; set; }
 

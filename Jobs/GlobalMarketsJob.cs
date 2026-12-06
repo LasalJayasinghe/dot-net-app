@@ -10,7 +10,8 @@ namespace dotnetApp.Jobs;
 
 /// <summary>
 /// Keeps the "World markets" snapshot warm (US, Asia, gold/silver/oil, VIX/DXY) so the dashboard
-/// never waits on the external feed. ~16 symbols every 5 minutes, shared by all users.
+/// never waits on the external feed. ~16 panel symbols + ~15 FX rates (Forex / Gold &amp; Silver valuation)
+/// every 5 minutes, shared by all users.
 /// </summary>
 public class GlobalMarketsJob : BackgroundService
 {

@@ -19,10 +19,26 @@ public record GlobalInstrument(string Symbol, string Name, string Region, string
 public class GlobalMarketStore
 {
     private GlobalMarketOverviewDto? _snapshot;
+    private IReadOnlyDictionary<string, GlobalMarketQuoteDto> _quotes =
+        new Dictionary<string, GlobalMarketQuoteDto>(StringComparer.OrdinalIgnoreCase);
 
     public GlobalMarketOverviewDto? Snapshot => Volatile.Read(ref _snapshot);
 
+    /// <summary>
+    /// Every quote of the last refresh by feed symbol — the panel's instruments plus the FX rates
+    /// ("EUR=X" = euros per US dollar) that value Forex and Gold &amp; Silver portfolios.
+    /// </summary>
+    public IReadOnlyDictionary<string, GlobalMarketQuoteDto> Quotes => Volatile.Read(ref _quotes);
+
     public void Set(GlobalMarketOverviewDto snapshot) => Volatile.Write(ref _snapshot, snapshot);
+
+    public void Set(GlobalMarketOverviewDto snapshot, IReadOnlyDictionary<string, GlobalMarketQuoteDto> quotes)
+    {
+        Volatile.Write(ref _quotes, quotes);
+        Volatile.Write(ref _snapshot, snapshot);
+    }
+
+    public GlobalMarketQuoteDto? Quote(string symbol) => Quotes.GetValueOrDefault(symbol);
 
     /// <summary>Serialises refreshes so concurrent requests don't stampede the provider.</summary>
     public SemaphoreSlim RefreshLock { get; } = new(1, 1);
@@ -71,6 +87,16 @@ public class GlobalMarketService
         new GlobalInstrument("DX-Y.NYB", "US Dollar index", "DXY", "risk"),
     };
 
+    /// <summary>
+    /// FX rates fetched with the panel (not shown in it): "{CCY}=X" = units of CCY per US dollar.
+    /// LKR=X is the official USD/LKR rate; the P2P USDT rate stays in CurrencyExchangeRates.
+    /// </summary>
+    public static readonly IReadOnlyList<string> FxSymbols =
+        new[] { "LKR" }.Concat(Assets.AssetClassRegistry.Currencies.Select(c => c.Code))
+            .Where(c => c != "USD")
+            .Select(c => $"{c}=X")
+            .ToArray();
+
     private const string UsFuturesSymbol = "ES=F";
     private const string GoldSymbol = "GC=F";
 
@@ -112,7 +138,7 @@ public class GlobalMarketService
             // Another caller may have refreshed while we waited for the lock.
             if (onlyIfStale && IsFresh(previous)) return previous!;
 
-            var fetched = await _provider.FetchQuotesAsync(Instruments.Select(i => i.Symbol), ct);
+            var fetched = await _provider.FetchQuotesAsync(Instruments.Select(i => i.Symbol).Concat(FxSymbols), ct);
             if (fetched.Count == 0)
             {
                 _logger.LogWarning("{Provider} returned no global market quotes; keeping the last snapshot",
@@ -120,14 +146,15 @@ public class GlobalMarketService
                 return previous ?? new GlobalMarketOverviewDto();
             }
 
-            if (fetched.Count < Instruments.Count)
+            var expected = Instruments.Count + FxSymbols.Count;
+            if (fetched.Count < expected)
             {
                 _logger.LogInformation("{Provider} returned {Count}/{Total} global market quotes",
-                    _provider.ProviderName, fetched.Count, Instruments.Count);
+                    _provider.ProviderName, fetched.Count, expected);
             }
 
             var overview = Build(fetched, previous);
-            _store.Set(overview);
+            _store.Set(overview, BuildQuoteMap(fetched, _store.Quotes));
             return overview;
         }
         finally
@@ -175,6 +202,20 @@ public class GlobalMarketService
         };
     }
 
+    /// <summary>All fetched quotes by symbol; ones that failed this round keep their last value.</summary>
+    private static Dictionary<string, GlobalMarketQuoteDto> BuildQuoteMap(
+        IReadOnlyList<ProviderMarketQuote> fetched, IReadOnlyDictionary<string, GlobalMarketQuoteDto> previous)
+    {
+        var map = new Dictionary<string, GlobalMarketQuoteDto>(previous, StringComparer.OrdinalIgnoreCase);
+        var names = Instruments.ToDictionary(i => i.Symbol, StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in fetched)
+        {
+            var inst = names.GetValueOrDefault(raw.Symbol) ?? new GlobalInstrument(raw.Symbol, raw.Symbol, "FX", "fx");
+            map[raw.Symbol] = ToDto(inst, raw);
+        }
+        return map;
+    }
+
     private static GlobalMarketQuoteDto ToDto(GlobalInstrument inst, ProviderMarketQuote raw)
     {
         var change = raw.Price - raw.PreviousClose;
@@ -186,8 +227,8 @@ public class GlobalMarketService
             Name = inst.Name,
             Region = inst.Region,
             Currency = raw.Currency,
-            Price = Math.Round(raw.Price, 4),
-            PreviousClose = Math.Round(raw.PreviousClose, 4),
+            Price = Math.Round(raw.Price, 6),
+            PreviousClose = Math.Round(raw.PreviousClose, 6),
             Change = Math.Round(change, 4),
             ChangePercent = Math.Round(pct, 2),
             IsOpen = raw.IsOpen,

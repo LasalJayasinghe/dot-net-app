@@ -5,8 +5,8 @@
 public class CreatePortfolioRequest
 {
     public string Name { get; set; } = null!;
-    public PortfolioType Type { get; set; }         // Stocks or Crypto
-    public string BaseCurrency { get; set; } = "LKR"; // "LKR" or "USDT"
+    public PortfolioType Type { get; set; }         // Stocks, Crypto, Metals or Forex (see GET api/asset-classes)
+    public string BaseCurrency { get; set; } = "LKR"; // one of the class's BaseCurrencies (LKR / USDT / USD)
     public string? Description { get; set; }
 }
 
@@ -33,7 +33,7 @@ public class HoldingDto
     public int Id { get; set; }
     public string Symbol { get; set; } = null!;
     public string? Name { get; set; }                 // Company name (CSE stocks)
-    public string AssetType { get; set; } = null!;    // "Stock" or "Crypto"
+    public string AssetType { get; set; } = null!;    // "Stock", "Crypto", "Metal" or "Currency"
     public decimal Quantity { get; set; }
     public decimal AverageBuyPrice { get; set; }
     /// <summary>Cost per share incl. the 1.12% buy fee: AverageBuyPrice × 1.0112. Null for crypto.</summary>
@@ -64,7 +64,9 @@ public class PortfolioDetailDto
 {
     public int Id { get; set; }
     public string Name { get; set; } = null!;
-    public string Type { get; set; } = null!;         // "Stocks" or "Crypto"
+    public string Type { get; set; } = null!;         // "Stocks", "Crypto", "Metals" or "Forex"
+    /// <summary>Asset-class key from the registry: "stocks", "crypto", "metals" or "forex".</summary>
+    public string AssetClass { get; set; } = null!;
     public string BaseCurrency { get; set; } = null!;
     public string? Description { get; set; }
     public decimal TotalValue { get; set; }           // Holdings' current value + cash
@@ -88,6 +90,29 @@ public class CurrencyExchangeRateDto
     public DateTime LastUpdated { get; set; }
 }
 
+/// <summary>What a broker-report sync changed (POST /api/portfolios/{id}/sync-file).</summary>
+public class PortfolioSyncResultDto
+{
+    /// <summary>Rows read from the file (kept for existing clients).</summary>
+    public int Count { get; set; }
+    public int Added { get; set; }
+    public int Updated { get; set; }
+    public int Removed { get; set; }
+    public int Unchanged { get; set; }
+    public List<PortfolioSyncChangeDto> Changes { get; set; } = new();
+}
+
+public class PortfolioSyncChangeDto
+{
+    public string Symbol { get; set; } = null!;
+    /// <summary>"Added", "Bought", "Reduced", "AverageCorrected" or "Removed".</summary>
+    public string Action { get; set; } = null!;
+    public decimal? OldQuantity { get; set; }
+    public decimal? NewQuantity { get; set; }
+    public decimal? OldAverage { get; set; }
+    public decimal? NewAverage { get; set; }
+}
+
 public class ParsedHoldingDto
 {
     public string Symbol { get; set; } = string.Empty;
@@ -100,9 +125,16 @@ public class PortfolioSummaryDto
     public int Id { get; set; }
     public string Name { get; set; } = null!;
     public string Type { get; set; } = null!;
+    /// <summary>Asset-class key from the registry: "stocks", "crypto", "metals" or "forex".</summary>
+    public string AssetClass { get; set; } = null!;
     public string BaseCurrency { get; set; } = null!;
     public string? Description { get; set; }
     public decimal TotalValue { get; set; }           // Native currency total: holdings + cash
+    /// <summary>Base currency → LKR / USDT at the rates used for this response (1 when already in it).</summary>
+    public decimal RateToLkr { get; set; }
+    public decimal RateToUsdt { get; set; }
+    public decimal TotalValueLkr { get; set; }
+    public decimal TodayProfitLossLkr { get; set; }
     public decimal HoldingsValue { get; set; }
     public decimal CashBalance { get; set; }
     public decimal TotalProfitLoss { get; set; }
@@ -120,9 +152,29 @@ public class NetWorthOverviewDto
     public decimal TotalProfitLossLkr { get; set; }
     public decimal TotalProfitLossUsdt { get; set; }
     public decimal TotalCashLkr { get; set; }         // Uninvested cash across all portfolios, in LKR
-    public decimal UsdtToLkrRate { get; set; }
+    public decimal TotalCostLkr { get; set; }         // What the holdings cost (unrealised P/L is measured against it)
+    public decimal TodayProfitLossLkr { get; set; }
+    public decimal TodayProfitLossUsdt { get; set; }
+    public decimal TodayProfitLossPercent { get; set; } // vs yesterday's net worth
+    public decimal UsdtToLkrRate { get; set; }        // Binance P2P
     public decimal LkrToUsdtRate { get; set; }
+    public decimal UsdToLkrRate { get; set; }         // Official (Yahoo LKR=X); P2P USDT rate when unavailable
+    /// <summary>Net worth split by asset class (stocks, crypto, metals, forex), largest first.</summary>
+    public List<AssetClassAllocationDto> Allocation { get; set; } = new();
     public List<PortfolioSummaryDto> Portfolios { get; set; } = new();
+}
+
+public class AssetClassAllocationDto
+{
+    public string AssetClass { get; set; } = null!;   // registry key
+    public string Label { get; set; } = null!;        // "Gold & Silver"
+    public decimal ValueLkr { get; set; }             // holdings + cash
+    public decimal CashLkr { get; set; }
+    public decimal ProfitLossLkr { get; set; }
+    public decimal TodayProfitLossLkr { get; set; }
+    public decimal Percent { get; set; }              // of total net worth
+    public int PortfolioCount { get; set; }
+    public int HoldingCount { get; set; }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

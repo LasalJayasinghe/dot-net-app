@@ -701,6 +701,9 @@ namespace dotnetApp.Migrations
                     b.Property<int>("CseReportId")
                         .HasColumnType("int");
 
+                    b.Property<decimal?>("DebtToEquity")
+                        .HasColumnType("decimal(18,4)");
+
                     b.Property<string>("EpsEntity")
                         .HasMaxLength(10)
                         .HasColumnType("varchar(10)");
@@ -735,6 +738,16 @@ namespace dotnetApp.Migrations
 
                     b.Property<int>("ExtractorVersion")
                         .HasColumnType("int");
+
+                    b.Property<string>("LeverageEntity")
+                        .HasMaxLength(10)
+                        .HasColumnType("varchar(10)");
+
+                    b.Property<int>("LeverageStatus")
+                        .HasColumnType("int");
+
+                    b.Property<decimal?>("LiabilitiesToEquity")
+                        .HasColumnType("decimal(18,4)");
 
                     b.Property<string>("NavEntity")
                         .HasMaxLength(10)

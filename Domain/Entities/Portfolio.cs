@@ -14,7 +14,7 @@ public class Portfolio
     public string Name { get; set; } = null!; // e.g. "My CSE Growth", "Binance Spot"
 
     [Required]
-    public PortfolioType Type { get; set; } // Stocks, Crypto
+    public PortfolioType Type { get; set; } // Stocks, Crypto, Metals, Forex
 
     [Required]
     [MaxLength(10)]
@@ -38,8 +38,14 @@ public class Portfolio
     public ICollection<PortfolioTransaction> Transactions { get; set; } = new List<PortfolioTransaction>();
 }
 
+/// <summary>Asset class of a portfolio. Stored as its name (text column), so new values need no migration.
+/// Details per class live in <c>AssetClassRegistry</c>.</summary>
 public enum PortfolioType
 {
     Stocks = 1,
-    Crypto = 2
+    Crypto = 2,
+    /// <summary>Gold & silver, held in troy ounces (XAU / XAG), priced from COMEX futures.</summary>
+    Metals = 3,
+    /// <summary>Foreign currency held as an asset (USD, EUR, …), valued in the base currency.</summary>
+    Forex = 4
 }

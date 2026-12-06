@@ -12,6 +12,7 @@ namespace dotnetApp.Jobs;
 /// <summary>
 /// Keeps CSE fundamentals current:
 ///   • every cycle, reads interim statements filed since the last check (cse.lk getFinancialAnnouncement);
+///   • re-reads companies whose reports an older extractor version read (new figures, e.g. leverage);
 ///   • until every listed company has been read once, backfills a few companies per cycle.
 /// Requests are spaced out — cse.lk is a shared public site and the PDFs run to ~1 MB.
 /// </summary>
@@ -57,10 +58,22 @@ public class CseFundamentalsJob : BackgroundService
                     await Task.Delay(BetweenCompanies, stoppingToken);
                 }
 
-                // 2. One-time backfill, a few companies per cycle.
+                // 2. Reports read by an older extractor version: re-read a few companies per cycle.
+                var outdated = (await service.GetOutdatedSymbolsAsync(stoppingToken))
+                    .FindAll(s => !Attempted.ContainsKey("v:" + s));
+                foreach (var symbol in outdated.GetRange(0, Math.Min(BackfillPerCycle, outdated.Count)))
+                {
+                    Attempted.TryAdd("v:" + symbol, 0);
+                    await service.SyncSymbolAsync(symbol, stoppingToken);
+                    await Task.Delay(BetweenCompanies, stoppingToken);
+                }
+                if (outdated.Count > 0)
+                    _logger.LogInformation("Fundamentals re-read: {Remaining} companies left", Math.Max(0, outdated.Count - BackfillPerCycle));
+
+                // 3. One-time backfill, a few companies per cycle.
                 var pending = (await service.GetUnsyncedSymbolsAsync(stoppingToken))
                     .FindAll(s => !Attempted.ContainsKey(s));
-                backlog = pending.Count > BackfillPerCycle;
+                backlog = pending.Count > BackfillPerCycle || outdated.Count > BackfillPerCycle;
                 foreach (var symbol in pending.GetRange(0, Math.Min(BackfillPerCycle, pending.Count)))
                 {
                     Attempted.TryAdd(symbol, 0);

@@ -446,7 +446,8 @@ public class DeskService
                 .Where(a => a.CreatedBy == userId && (a.IsActive || a.LastTriggeredAt >= startUtc))
                 .OrderByDescending(a => a.CreatedAt)
                 .ToListAsync(ct))
-            .Where(a => (MarketPriceResolver.AssetTypeOf(a.Symbol) is AlertAssetType.Crypto or AlertAssetType.Fx) == crypto)
+            .Where(a => MarketPriceResolver.AssetTypeOf(a.Symbol) is var t &&
+                        (crypto ? t is AlertAssetType.Crypto or AlertAssetType.Fx : t is AlertAssetType.Stock or AlertAssetType.Index))
             .ToList();
         if (alerts.Count == 0) return new List<DeskAlertDto>();
 

@@ -180,46 +180,41 @@ public class StockService
             var existingStocksList = await _stockRepository.GetBySymbolsAsync(symbols);
             var existingStocks = existingStocksList.ToDictionary(s => s.Symbol, s => s);
 
-            int batchSize = 50;
-            for (int i = 0; i < stockItems.ReqTradeSummery.Count; i += batchSize)
+            // One SaveChanges for the whole board: EF sends only changed columns, batched into a few
+            // statements, in one transaction (was 6 separate saves / transactions every 30 s).
+            foreach (var item in stockItems.ReqTradeSummery)
             {
-                var batch = stockItems.ReqTradeSummery.Skip(i).Take(batchSize);
-
-                foreach (var item in batch)
+                if (existingStocks.TryGetValue(item.Symbol, out var stock))
                 {
-                    if (existingStocks.TryGetValue(item.Symbol, out var stock))
-                    {
-                        // Update existing stock
-                        stock.Name = item.Name;
-                        stock.Price = item.Price;
-                        stock.PreviousClose = item.PreviousClose;
-                        stock.High = item.High;
-                        stock.Low = item.Low;
-                        stock.ClosingPrice = item.ClosingPrice;
-                        stock.PercentageChange = item.PercentageChange;
-                        stock.Change = item.Change;
-                    }
-                    else
-                    {
-                        // Insert new stock
-                        await _stockRepository.AddAsync(new Stock
-                        {
-                            Symbol = item.Symbol,
-                            Name = item.Name,
-                            Price = item.Price,
-                            PreviousClose = item.PreviousClose,
-                            High = item.High,
-                            Low = item.Low,
-                            ClosingPrice = item.ClosingPrice,
-                            PercentageChange = item.PercentageChange,
-                            Change = item.Change
-                        });
-                    }
+                    // Update existing stock
+                    stock.Name = item.Name;
+                    stock.Price = item.Price;
+                    stock.PreviousClose = item.PreviousClose;
+                    stock.High = item.High;
+                    stock.Low = item.Low;
+                    stock.ClosingPrice = item.ClosingPrice;
+                    stock.PercentageChange = item.PercentageChange;
+                    stock.Change = item.Change;
                 }
-
-                // Save batch
-                await _stockRepository.SaveChangesAsync();
+                else
+                {
+                    // Insert new stock
+                    await _stockRepository.AddAsync(new Stock
+                    {
+                        Symbol = item.Symbol,
+                        Name = item.Name,
+                        Price = item.Price,
+                        PreviousClose = item.PreviousClose,
+                        High = item.High,
+                        Low = item.Low,
+                        ClosingPrice = item.ClosingPrice,
+                        PercentageChange = item.PercentageChange,
+                        Change = item.Change
+                    });
+                }
             }
+
+            await _stockRepository.SaveChangesAsync();
 
             // _logger.LogInformation("Trading Summary Data updated at {Time}", DateTime.Now);
         }
@@ -332,6 +327,17 @@ public class StockService
     }
 
     /// <summary>Symbol → CSE internal id, from the cached trade summary (refreshed by AlertJob).</summary>
+    /// <summary>
+    /// Loads the CSE stock-id map if it isn't cached (one tradeSummary call, which uses the DbContext).
+    /// Once warm, <see cref="GetPriceHistoryAsync"/> only touches the cache and HttpClient, so callers
+    /// may then fetch several histories concurrently.
+    /// </summary>
+    public async Task EnsureStockIdsAsync()
+    {
+        if (!_cache.TryGetValue(StockIdsCacheKey, out Dictionary<string, int>? ids) || ids is null)
+            await GetTradingSummaryAsync();
+    }
+
     private async Task<int?> GetCseStockIdAsync(string symbol)
     {
         if (!_cache.TryGetValue(StockIdsCacheKey, out Dictionary<string, int>? ids) || ids is null)
@@ -389,6 +395,25 @@ public class StockService
             Console.WriteLine($"Request error: {ex.Message}");
             return null;
         }
+    }
+
+    private const string MoversCacheKey = "cse-movers";
+
+    /// <summary>
+    /// Top gainers and losers, cached 30 s (the open-market price cadence). Both cse.lk calls run at once on
+    /// a miss (~200–400 ms each, previously one after the other on every page load, web and mobile alike).
+    /// Empty results (cse.lk down) aren't cached so the next request retries.
+    /// </summary>
+    public async Task<(List<StockTopDto> Gainers, List<StockTopDto> Losers)> GetMoversCachedAsync()
+    {
+        if (_cache.TryGetValue(MoversCacheKey, out (List<StockTopDto>, List<StockTopDto>) hit)) return hit;
+
+        var gainersTask = GetTopGainers();
+        var losersTask = GetTopLooses();
+        var result = ((await gainersTask) ?? new List<StockTopDto>(), (await losersTask) ?? new List<StockTopDto>());
+        if (result.Item1.Count > 0 || result.Item2.Count > 0)
+            _cache.Set(MoversCacheKey, result, TimeSpan.FromSeconds(30));
+        return result;
     }
 
     public async Task<List<StockTopDto>?> GetTopGainers()

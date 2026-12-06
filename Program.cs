@@ -123,7 +123,14 @@ builder.Services.AddSingleton<ITradingStrategy>(_ => new dotnetApp.Application.T
 builder.Services.AddSingleton<ITradingStrategy, dotnetApp.Application.Trading.Strategies.EmaTrendCrossStrategy>();
 builder.Services.AddSingleton<ITradingStrategy, dotnetApp.Application.Trading.Strategies.DcaStrategy>();
 builder.Services.AddSingleton<ITradingStrategy, dotnetApp.Application.Trading.Strategies.GridStrategy>();
+// Adaptive grid on the top-50 liquid USDT pairs (AG-1 rules; research: Docs/adaptive-grid.md). Runs beside the plain
+// BTC grid so the two can be compared on live prices. Its pairs are resolved from Binance at startup and daily.
+builder.Services.AddSingleton<ITradingStrategy>(_ => new dotnetApp.Application.Trading.Strategies.AdaptiveGridStrategy(
+    dotnetApp.Application.Trading.Strategies.AdaptiveGridSettings.Default));
 builder.Services.AddSingleton<TradingEngine>();
+// Read-only bot views for outside agents (Claude Code via MCP at /mcp, REST at /api/agent/bots). Off unless
+// Agent__ApiKey (≥ 32 chars) is set.
+builder.Services.AddSingleton<dotnetApp.Application.Trading.Agent.BotReportService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<TradingEngine>());
 
 // Crypto Dashboard services
@@ -181,6 +188,9 @@ builder.Services.AddHttpClient<IGlobalMarketProvider, dotnetApp.Application.Serv
 });
 builder.Services.AddSingleton<GlobalMarketStore>();
 builder.Services.AddScoped<GlobalMarketService>();
+// General FX (LKR / USDT / USD / EUR …) for net worth and Gold & Silver / Forex portfolios.
+builder.Services.AddScoped<dotnetApp.Application.Services.Assets.FxRateService>();
+builder.Services.AddScoped<dotnetApp.Application.Services.Assets.DashboardService>();
 builder.Services.AddHostedService<GlobalMarketsJob>();
 
 // CSE fundamentals (NAV, P/BV, trailing EPS, P/E, ROE…) read from interim-report PDFs on cdn.cse.lk.

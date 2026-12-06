@@ -26,7 +26,8 @@ namespace dotnetApp.Application.Services.Fundamentals;
 public class CseFundamentalsService
 {
     /// <summary>Bump when <see cref="CseReportExtractor"/> improves so stored reports are re-read.</summary>
-    public const int ExtractorVersion = 1;
+    /// <summary>2: adds debt / equity and liabilities / equity from the balance sheet.</summary>
+    public const int ExtractorVersion = 2;
 
     /// <summary>
     /// Newest reports read per company: enough to reach the last year-end report that trailing EPS
@@ -151,6 +152,10 @@ public class CseFundamentalsService
                 row.EpsLastFullYear = x.EpsLastFullYear;
             }
             row.PublicFloatPercent = x.PublicFloatPercent;
+            row.LeverageEntity = x.LeverageEntity;
+            row.LeverageStatus = x.LeverageStatus;
+            row.DebtToEquity = x.DebtToEquity;
+            row.LiabilitiesToEquity = x.LiabilitiesToEquity;
             row.Notes = string.Join("\n", x.Notes);
             row.Error = null;
         }
@@ -188,6 +193,25 @@ public class CseFundamentalsService
     }
 
     /// <summary>Voting-share symbols that have never been synced (for the one-time backfill).</summary>
+    /// <summary>
+    /// Companies whose newest report was read by an older extractor (re-read to pick up new figures).
+    /// Only the newest counts: a sync re-reads from the top of the listing and stops once it has what
+    /// trailing EPS needs, so older reports may legitimately stay on the old version.
+    /// </summary>
+    public async Task<List<string>> GetOutdatedSymbolsAsync(CancellationToken ct = default)
+    {
+        var rows = await _db.CseFinancialReports.AsNoTracking()
+            .Select(r => new { r.Symbol, r.UploadedAt, r.PeriodEnd, r.ExtractorVersion, r.NavStatus })
+            .ToListAsync(ct);
+        return rows
+            .GroupBy(r => r.Symbol)
+            .Select(g => g.OrderByDescending(r => r.PeriodEnd).ThenByDescending(r => r.UploadedAt).First())
+            .Where(r => r.ExtractorVersion < ExtractorVersion && r.NavStatus != FundamentalStatus.Manual)
+            .Select(r => r.Symbol)
+            .OrderBy(s => s)
+            .ToList();
+    }
+
     public async Task<List<string>> GetUnsyncedSymbolsAsync(CancellationToken ct = default)
     {
         var synced = _db.CseFinancialReports.Select(r => r.Symbol).Distinct();
@@ -258,6 +282,18 @@ public class CseFundamentalsService
         }
 
         dto.DividendYield = await DividendYieldAsync(symbol, dto.Price, ct);
+
+        // Leverage: newest report whose balance sheet was read.
+        var levReport = reports.FirstOrDefault(r => r.LiabilitiesToEquity != null);
+        if (levReport != null)
+        {
+            var asAt = $"{levReport.LeverageEntity} balance sheet as at {levReport.PeriodEnd:d MMM yyyy}";
+            dto.DebtToEquity = levReport.DebtToEquity != null
+                ? Value(levReport.DebtToEquity, levReport.LeverageStatus, $"Interest-bearing borrowings ÷ total equity · {asAt}")
+                : new FundamentalValueDto { Status = Label(levReport.LeverageStatus), Note = "No borrowings listed on the balance sheet" };
+            dto.LiabilitiesToEquity = Value(levReport.LiabilitiesToEquity, levReport.LeverageStatus,
+                $"Total liabilities ÷ total equity · {asAt}");
+        }
 
         var floatReport = reports.FirstOrDefault(r => r.PublicFloatPercent != null);
         if (floatReport != null)

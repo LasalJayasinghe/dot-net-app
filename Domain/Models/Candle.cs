@@ -10,4 +10,7 @@ public class Candle
     public decimal Close { get; set; }
 
     public decimal Volume { get; set; }
+
+    /// <summary>Traded value in the quote asset (USDT for …USDT pairs). 0 where the source doesn't provide it.</summary>
+    public decimal QuoteVolume { get; set; }
 }

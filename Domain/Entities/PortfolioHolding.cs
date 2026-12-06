@@ -40,5 +40,7 @@ public class PortfolioHolding
 public enum AssetType
 {
     Stock = 1,
-    Crypto = 2
+    Crypto = 2,
+    Metal = 3,
+    Currency = 4
 }

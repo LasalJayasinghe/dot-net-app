@@ -174,3 +174,28 @@ public sealed class StrategyContext
         Dirty = true;
     }
 }
+
+/// <summary>Which pairs a dynamic-universe strategy wants streamed: the top <see cref="PoolSize"/> by 24h volume.</summary>
+public sealed record UniverseRequest(string Quote, int PoolSize, string Interval, IReadOnlyCollection<string> ExcludeBases);
+
+/// <summary>
+/// A strategy whose pairs change over time (e.g. the most liquid USDT pairs). The engine resolves
+/// <see cref="Universe"/> from Binance at startup and once a day, then calls <see cref="SetPool"/> and re-subscribes
+/// to the strategy's <see cref="ITradingStrategy.Feeds"/>. <see cref="RequiredSymbols"/> (e.g. pairs still held)
+/// are always kept in the pool.
+/// </summary>
+public interface IDynamicUniverseStrategy
+{
+    UniverseRequest Universe { get; }
+    IEnumerable<string> RequiredSymbols();
+    void SetPool(IReadOnlyList<string> pool);
+
+    /// <summary>First trading day of each pooled pair (Binance's first daily kline), for listing-age filters.</summary>
+    void SetListingDates(IReadOnlyDictionary<string, DateTime> listedAt);
+}
+
+/// <summary>A strategy that can describe its internal state (regimes, grids, lots) for the read-only agent API.</summary>
+public interface IStrategyIntrospection
+{
+    object Describe();
+}

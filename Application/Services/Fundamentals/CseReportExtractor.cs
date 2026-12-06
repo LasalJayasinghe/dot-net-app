@@ -54,6 +54,30 @@ public sealed class ReportExtraction
     /// <summary>The last full financial year's EPS, when the report prints it beside the YTD columns.</summary>
     public decimal? EpsLastFullYear { get; set; }
 
+    // ── Leverage (statement of financial position, current period) ──
+
+    /// <summary>"Group", "Company" or "Single" — which balance sheet the leverage figures came from.</summary>
+    public string? LeverageEntity { get; set; }
+
+    /// <summary>Verified when total assets = total liabilities + total equity (within 0.5%) in the same column.</summary>
+    public FundamentalStatus LeverageStatus { get; set; }
+
+    // As printed (same unit as each other — the ratios need no unit).
+    public decimal? TotalAssets { get; set; }
+    public decimal? TotalLiabilities { get; set; }
+    public decimal? TotalEquity { get; set; }
+
+    /// <summary>Interest-bearing debt: borrowings, overdrafts, debentures, lease liabilities, debt securities.</summary>
+    public decimal? Borrowings { get; set; }
+
+    /// <summary>Borrowings ÷ total equity — the usual debt-to-equity ratio. Null when no borrowing line was found.</summary>
+    public decimal? DebtToEquity =>
+        Borrowings is { } b && TotalEquity is > 0 ? Math.Round(b / TotalEquity.Value, 4) : null;
+
+    /// <summary>Total liabilities ÷ total equity (for banks this is mostly deposits).</summary>
+    public decimal? LiabilitiesToEquity =>
+        TotalLiabilities is { } l && TotalEquity is > 0 ? Math.Round(l / TotalEquity.Value, 4) : null;
+
     /// <summary>Human-readable trail of what was found and why a status was given.</summary>
     public List<string> Notes { get; } = new();
 }
@@ -125,6 +149,7 @@ public static class CseReportExtractor
         ExtractNav(pages, sharesInIssue, result);
         ExtractEps(pages, sharesInIssue, ytdMonthsHint ?? YtdMonthsFromText(pages), result);
         ExtractPublicFloat(pages, result);
+        ExtractLeverage(pages, result);
         return result;
     }
 
@@ -601,6 +626,224 @@ public static class CseReportExtractor
 
     private static List<NumberToken> Amounts(Row row) =>
         row.Numbers.Where(n => !n.IsPercent && Math.Abs(n.Value) >= 1000).ToList();
+
+    // ── Leverage ───────────────────────────────────────────────────────────────────────────────────
+
+    // Not anchored at the start: margin prose ("…the Board is responsible for") can share the baseline.
+    private static readonly Regex TotalAssetsLabel = new(
+        @"\btotal\s+assets\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex TotalLiabilitiesLabel = new(
+        @"\btotal\s+liabilities\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex TotalCurrentLiabilitiesLabel = new(
+        @"\btotal\s+current\s+liabilities\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex TotalNonCurrentLiabilitiesLabel = new(
+        @"\btotal\s+non[\s-]*current\s+liabilities\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>"Total equity" (incl. minority interests) — the denominator for leverage.</summary>
+    private static readonly Regex BalanceSheetEquityLabel = new(
+        @"\btotal\s+(shareholders'?\s+)?equity\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Interest-bearing debt lines. Deliberately narrow: "loans" alone would catch "loans and advances"
+    /// (a bank's assets) and "loans to related parties"; rows are also only taken below "Total assets".
+    /// </summary>
+    private static readonly Regex BorrowingLabel = new(
+        @"\b(borrowings?|interest[\s-]+bearing\s+(loans?|liabilit(y|ies))|bank\s+overdrafts?|overdrafts?|debentures?|" +
+        @"term\s+loans?|loans?\s+payable|commercial\s+papers?|debt\s+securities\s+issued|subordinated\s+(term\s+)?debts?|" +
+        @"lease\s+liabilit(y|ies)|short[\s-]+term\s+loans?|long[\s-]+term\s+loans?)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex NonCurrentLiabilitiesHeading = new(
+        @"^\s*non[\s-]*current\s+liabilities\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex CurrentLiabilitiesHeading = new(
+        @"^\s*current\s+liabilities\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>The last line of a statement of financial position.</summary>
+    private static readonly Regex BalanceSheetEndLabel = new(
+        @"\btotal\s+(equity\s+and\s+liabilities|liabilities\s+and\s+(shareholders'?\s+)?equity)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>Total assets may differ from liabilities + equity by rounding only.</summary>
+    private const decimal BalanceTolerance = 0.005m;
+
+    /// <summary>How far (points) an amount may sit from the chosen column and still belong to it.</summary>
+    private const double ColumnTolerance = 30;
+
+    private sealed record LeverageCandidate(
+        PageRows Page, string Entity, decimal Assets, decimal? Liabilities, decimal? Equity, decimal? Borrowings,
+        bool LiabilitiesDerived, bool Balanced);
+
+    /// <summary>
+    /// Reads total assets, total liabilities, total equity and interest-bearing borrowings from the
+    /// statement of financial position, all from the same (current-period) column. The balance-sheet
+    /// identity is the check: assets = liabilities + equity. Group beats company, as for NAV.
+    /// </summary>
+    private static void ExtractLeverage(List<PageRows> pages, ReportExtraction result)
+    {
+        var candidates = new List<LeverageCandidate>();
+        for (var p = 0; p < pages.Count; p++)
+        {
+            var page = pages[p];
+            var next = p + 1 < pages.Count ? pages[p + 1] : null;
+            for (var i = 0; i < page.Rows.Count; i++)
+            {
+                if (!TotalAssetsLabel.IsMatch(page.Rows[i].LabelText)) continue;
+                var values = Amounts(page.Rows[i]);
+                // A balance sheet has at most Group + Company × (current, prior period, prior year-end);
+                // more columns is a segment / note table whose "total" sits in the last column.
+                if (values.Count is 0 or > 6) continue;
+                var ordered = values.OrderBy(v => v.Left).ToList();
+
+                foreach (var (entity, nums) in SplitByEntity(page, i, values))
+                {
+                    var current = nums.OrderBy(n => n.Left).First();
+                    var x = current.CenterX;
+                    var assets = current.Value;
+                    var column = ordered.IndexOf(current);
+
+                    // Below the assets line first, then anywhere on the page, then the next page (banks
+                    // often carry the equity section over). Columns shift between pages, so there the
+                    // amount is taken by its position in the row (same column count) rather than by x.
+                    decimal? Find(Regex label) =>
+                        FirstBelow(page, i, label, x) ?? AnyOnPage(page, label, x) ??
+                        (next is null ? null : ByColumn(next, label, column, ordered.Count));
+
+                    // Without minority interests some reports print only "equity attributable to …".
+                    var equity = Find(BalanceSheetEquityLabel) ?? Find(EquityAttributableLabel);
+                    var liabilities = Find(TotalLiabilitiesLabel);
+                    if (liabilities == null && Find(TotalCurrentLiabilitiesLabel) is { } cur &&
+                        Find(TotalNonCurrentLiabilitiesLabel) is { } nonCur)
+                        liabilities = cur + nonCur;
+                    // Or section headings with an unlabelled subtotal under each (as for equity).
+                    if (liabilities == null &&
+                        SectionSubtotal(page, i, NonCurrentLiabilitiesHeading, x) is { } ncl &&
+                        SectionSubtotal(page, i, CurrentLiabilitiesHeading, x) is { } cl)
+                        liabilities = ncl + cl;
+
+                    var derived = false;
+                    if (liabilities == null && equity is { } eq) { liabilities = assets - eq; derived = true; }
+                    else if (equity == null && liabilities is { } li) { equity = assets - li; derived = true; }
+
+                    var balanced = !derived && liabilities is { } l && equity is { } e && assets > 0 &&
+                                   Math.Abs(assets - l - e) / assets <= BalanceTolerance;
+
+                    // Borrowing lines on the liabilities side: below total assets, down to "total equity and
+                    // liabilities". Only if the statement runs onto the next page is that page read too (by
+                    // column position) — a cash flow statement there ("repayment of borrowings") must not count.
+                    decimal? borrowings = null;
+                    void AddBorrowing(decimal? b) { if (b is { } v) borrowings = (borrowings ?? 0) + Math.Abs(v); }
+                    static bool IsDebtLine(Row r) => BorrowingLabel.IsMatch(r.LabelText) &&
+                        !r.LabelText.TrimStart().StartsWith("total", StringComparison.OrdinalIgnoreCase);
+
+                    var ended = false;
+                    foreach (var row in page.Rows.Skip(i + 1))
+                    {
+                        if (BalanceSheetEndLabel.IsMatch(row.LabelText)) { ended = true; break; }
+                        if (IsDebtLine(row)) AddBorrowing(NearestAmount(row, x));
+                    }
+                    if (!ended && next != null)
+                    {
+                        foreach (var row in next.Rows)
+                        {
+                            if (BalanceSheetEndLabel.IsMatch(row.LabelText)) break;
+                            if (!IsDebtLine(row)) continue;
+                            var amounts = Amounts(row).OrderBy(n => n.Left).ToList();
+                            if (amounts.Count == ordered.Count) AddBorrowing(amounts[column].Value);
+                        }
+                    }
+
+                    candidates.Add(new LeverageCandidate(page, entity, assets, liabilities, equity, borrowings, derived, balanced));
+                }
+            }
+        }
+
+        var usable = candidates.Where(c => c.Equity is > 0 && c.Liabilities is >= 0).ToList();
+        if (usable.Count == 0)
+        {
+            result.Notes.Add("Leverage: no balance sheet with total assets and total equity found.");
+            return;
+        }
+
+        static int Rank(string entity) => entity switch { "Group" => 0, "Single" => 1, _ => 2 };
+        var best = usable
+            .OrderBy(c => Rank(c.Entity))
+            .ThenByDescending(c => c.Balanced)
+            .ThenBy(c => c.Page.Number)
+            .First();
+
+        result.LeverageEntity = best.Entity;
+        result.LeverageStatus = best.Balanced ? FundamentalStatus.Verified : FundamentalStatus.Unverified;
+        result.TotalAssets = best.Assets;
+        result.TotalLiabilities = best.Liabilities;
+        result.TotalEquity = best.Equity;
+        result.Borrowings = best.Borrowings;
+        result.Notes.Add(
+            $"Leverage ({best.Entity}, page {best.Page.Number}): assets {best.Assets:#,0}, liabilities {best.Liabilities:#,0}" +
+            $"{(best.LiabilitiesDerived ? " (derived from assets)" : "")}, equity {best.Equity:#,0}, borrowings {best.Borrowings?.ToString("#,0") ?? "none found"}" +
+            $"{(best.Balanced ? " — balances." : best.LiabilitiesDerived ? " — only two of the three totals found, can't check." : " — does not balance.")}");
+    }
+
+    /// <summary>The amount in column <paramref name="x"/> of the first matching row below <paramref name="fromRow"/>.</summary>
+    private static decimal? FirstBelow(PageRows page, int fromRow, Regex label, double x)
+    {
+        for (var j = fromRow + 1; j < page.Rows.Count; j++)
+            if (label.IsMatch(page.Rows[j].LabelText) && NearestAmount(page.Rows[j], x) is { } v) return v;
+        return null;
+    }
+
+    private static decimal? AnyOnPage(PageRows page, Regex label, double x)
+    {
+        foreach (var row in page.Rows)
+            if (label.IsMatch(row.LabelText) && NearestAmount(row, x) is { } v) return v;
+        return null;
+    }
+
+    /// <summary>
+    /// A section heading with no amounts ("Current liabilities") whose total is the first unlabelled row
+    /// with an amount in column <paramref name="x"/> below it, before the next heading.
+    /// </summary>
+    private static decimal? SectionSubtotal(PageRows page, int fromRow, Regex heading, double x)
+    {
+        for (var i = fromRow + 1; i < page.Rows.Count; i++)
+        {
+            if (!heading.IsMatch(page.Rows[i].LabelText) || Amounts(page.Rows[i]).Count > 0) continue;
+            for (var j = i + 1; j < page.Rows.Count; j++)
+            {
+                var row = page.Rows[j];
+                if (row.LabelText.Length == 0)
+                {
+                    if (NearestAmount(row, x) is { } v) return v;
+                    continue;
+                }
+                if (Amounts(row).Count == 0 || BalanceSheetEndLabel.IsMatch(row.LabelText)) break; // next heading
+            }
+            return null;
+        }
+        return null;
+    }
+
+    /// <summary>The <paramref name="column"/>-th amount of the first matching row that has <paramref name="count"/> amounts.</summary>
+    private static decimal? ByColumn(PageRows page, Regex label, int column, int count)
+    {
+        foreach (var row in page.Rows)
+        {
+            if (!label.IsMatch(row.LabelText)) continue;
+            var amounts = Amounts(row).OrderBy(n => n.Left).ToList();
+            if (amounts.Count == count) return amounts[column].Value;
+        }
+        return null;
+    }
+
+    private static decimal? NearestAmount(Row row, double x) =>
+        Amounts(row)
+            .Where(n => Math.Abs(n.CenterX - x) <= ColumnTolerance)
+            .OrderBy(n => Math.Abs(n.CenterX - x))
+            .Select(n => (decimal?)n.Value)
+            .FirstOrDefault();
 
     // ── Public float ───────────────────────────────────────────────────────────────────────────────
 

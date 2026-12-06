@@ -71,8 +71,6 @@ public class PortfolioSnapshotService
         if (netWorth.Portfolios.Count == 0) return 0;
 
         var usdtToLkr = netWorth.UsdtToLkrRate;
-        var lkrToUsdt = netWorth.LkrToUsdtRate;
-        if (lkrToUsdt == 0 && usdtToLkr > 0) lkrToUsdt = 1m / usdtToLkr;
 
         var written = 0;
         var skipped = 0;
@@ -83,14 +81,15 @@ public class PortfolioSnapshotService
             // was unavailable (e.g. the Binance socket has not warmed up yet). Recording
             // that would punch a false crash into the graph, so skip it this cycle.
             // HoldingsValue, not TotalValue: cash would mask a missing price feed.
-            if (p.HoldingCount > 0 && p.HoldingsValue <= 0)
+            if ((p.HoldingCount > 0 && p.HoldingsValue <= 0) || p.RateToLkr <= 0)
             {
                 skipped++;
                 continue;
             }
 
-            var toLkr  = ConversionRate(p.BaseCurrency, "LKR", usdtToLkr, lkrToUsdt);
-            var toUsdt = ConversionRate(p.BaseCurrency, "USDT", usdtToLkr, lkrToUsdt);
+            // Same rates the net worth used (general FX: LKR, USDT, USD, …).
+            var toLkr  = p.RateToLkr;
+            var toUsdt = p.RateToUsdt;
 
             await UpsertAsync(new PortfolioSnapshot
             {
@@ -257,12 +256,4 @@ public class PortfolioSnapshotService
         "ALL" => null,
         _     => TimeSpan.FromDays(30)
     };
-
-    private static decimal ConversionRate(string fromCurrency, string toCurrency, decimal usdtToLkr, decimal lkrToUsdt)
-    {
-        if (fromCurrency == toCurrency) return 1m;
-        if (fromCurrency == "USDT" && toCurrency == "LKR") return usdtToLkr;
-        if (fromCurrency == "LKR"  && toCurrency == "USDT") return lkrToUsdt;
-        return 1m;
-    }
 }

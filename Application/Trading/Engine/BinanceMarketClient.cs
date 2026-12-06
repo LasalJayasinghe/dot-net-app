@@ -24,7 +24,8 @@ public sealed record FundingEvent(FundingRate Funding) : MarketEvent;
 public sealed class BinanceMarketClient
 {
     private const string StreamBase = "wss://stream.binance.com:9443/stream?streams=";
-    private const string KlinesUrl = "https://api.binance.com/api/v3/klines";
+    private const string RestBase = "https://api.binance.com";
+    private const string KlinesUrl = RestBase + "/api/v3/klines";
     private const string PremiumIndexUrl = "https://fapi.binance.com/fapi/v1/premiumIndex";
 
     private readonly IHttpClientFactory _http;
@@ -152,6 +153,7 @@ public sealed class BinanceMarketClient
         Low = Dec(k.GetProperty("l")),
         Close = Dec(k.GetProperty("c")),
         Volume = Dec(k.GetProperty("v")),
+        QuoteVolume = Dec(k.GetProperty("q")),
     };
 
     private static DepthSnapshot ParseDepth(string symbol, JsonElement data)
@@ -204,9 +206,60 @@ public sealed class BinanceMarketClient
                 Low = Dec(k[3]),
                 Close = Dec(k[4]),
                 Volume = Dec(k[5]),
+                QuoteVolume = Dec(k[7]),
             });
         }
         return candles;
+    }
+
+    /// <summary>
+    /// The top <paramref name="count"/> trading spot pairs quoted in <paramref name="quote"/> by 24h quote volume.
+    /// Excluded: the given bases (stablecoins, wrapped / gold tokens), leveraged tokens, and bases that trade
+    /// <i>only</i> against <paramref name="quote"/> — on Binance those are tokenized equities and pegged tokens,
+    /// while real coins also have USDC / FDUSD / BTC / TRY … markets.
+    /// </summary>
+    public async Task<List<string>> GetTopSymbolsAsync(string quote, int count, IReadOnlyCollection<string> excludeBases,
+        CancellationToken ct)
+    {
+        var client = _http.CreateClient("binance");
+        var quotesByBase = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var tradable = new Dictionary<string, string>(StringComparer.Ordinal); // symbol → base
+
+        using (var info = await JsonDocument.ParseAsync(
+                   await client.GetStreamAsync(RestBase + "/api/v3/exchangeInfo?permissions=SPOT", ct), cancellationToken: ct))
+        {
+            foreach (var s in info.RootElement.GetProperty("symbols").EnumerateArray())
+            {
+                if (s.GetProperty("status").GetString() != "TRADING") continue;
+                var b = s.GetProperty("baseAsset").GetString()!;
+                var q = s.GetProperty("quoteAsset").GetString()!;
+                if (!quotesByBase.TryGetValue(b, out var set)) quotesByBase[b] = set = new HashSet<string>(StringComparer.Ordinal);
+                set.Add(q);
+                if (q == quote && (!s.TryGetProperty("isSpotTradingAllowed", out var spot) || spot.GetBoolean()))
+                    tradable[s.GetProperty("symbol").GetString()!] = b;
+            }
+        }
+
+        using var tickers = await JsonDocument.ParseAsync(
+            await client.GetStreamAsync(RestBase + "/api/v3/ticker/24hr?type=MINI", ct), cancellationToken: ct);
+        var ranked = new List<(string Symbol, decimal QuoteVolume)>();
+        foreach (var t in tickers.RootElement.EnumerateArray())
+        {
+            var sym = t.GetProperty("symbol").GetString()!;
+            if (!tradable.TryGetValue(sym, out var b)) continue;
+            if (excludeBases.Contains(b, StringComparer.OrdinalIgnoreCase)) continue;
+            if (b.EndsWith("UP") || b.EndsWith("DOWN") || b.EndsWith("BULL") || b.EndsWith("BEAR")) continue;
+            if (!quotesByBase.TryGetValue(b, out var qs) || qs.Count < 2) continue; // quote-only: equities / pegged
+            ranked.Add((sym, Dec(t.GetProperty("quoteVolume"))));
+        }
+        return ranked.OrderByDescending(r => r.QuoteVolume).Take(count).Select(r => r.Symbol).ToList();
+    }
+
+    /// <summary>When the pair started trading: the open time of its first daily kline.</summary>
+    public async Task<DateTime?> GetListingDateAsync(string symbol, CancellationToken ct)
+    {
+        var first = await GetClosedCandlesAsync(new CandleFeed(symbol, "1d"), 1, new DateTime(2017, 1, 1, 0, 0, 0, DateTimeKind.Utc), null, ct);
+        return first.Count > 0 ? first[0].OpenTime : null;
     }
 
     public async Task<FundingRate?> GetFundingRateAsync(string symbol, CancellationToken ct)

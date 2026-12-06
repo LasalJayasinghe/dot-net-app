@@ -3,15 +3,17 @@ using dotnetApp.Domain.Common;
 using dotnetApp.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using dotnetApp.Controllers.Api;
+using dotnetApp.Application.Services.Assets;
 
 namespace dotnetApp.Application.Services;
 
 /// <summary>
-/// Manages user portfolios (Stocks / Crypto) and calculates live valuations
-/// and cross-currency Net Worth aggregation (USDT → LKR).
+/// Manages user portfolios of every asset class (<see cref="AssetClassRegistry"/>) and calculates live
+/// valuations and cross-currency Net Worth aggregation (<see cref="FxRates"/>).
 ///
 /// Prices: CSE stocks come from the Stocks table (refreshed by AlertJob from CSE's tradeSummary),
-/// crypto from the Binance WebSocket feed. All holdings of a request are priced with ONE stocks query.
+/// crypto from the Binance WebSocket feed, gold / silver from COMEX futures and currencies from FX rates
+/// (both via the global-markets feed). All holdings of a request are priced with ONE stocks query.
 /// Stock P/L is net of CSE selling charges (<see cref="CseFees.SellRate"/>).
 /// </summary>
 public class PortfolioService
@@ -19,13 +21,19 @@ public class PortfolioService
     private readonly AppDbContext  _db;
     private readonly BinanceService _binance;
     private readonly StockService _stocks;
+    private readonly FxRateService _fx;
+    private readonly GlobalMarketStore _globalQuotes;
     private readonly ILogger<PortfolioService> _logger;
 
-    public PortfolioService(AppDbContext db, BinanceService binance, StockService stocks, ILogger<PortfolioService> logger)
+    public PortfolioService(
+        AppDbContext db, BinanceService binance, StockService stocks, FxRateService fx,
+        GlobalMarketStore globalQuotes, ILogger<PortfolioService> logger)
     {
         _db      = db;
         _binance = binance;
         _stocks  = stocks;
+        _fx      = fx;
+        _globalQuotes = globalQuotes;
         _logger  = logger;
     }
 
@@ -60,9 +68,10 @@ public class PortfolioService
             query = query.Where(p => p.Type == filter.Value);
 
         var portfolios = await query.OrderByDescending(p => p.CreatedAt).ToListAsync();
-        var quotes = await LoadQuotesAsync(portfolios);
+        var fx = await RatesForAsync(portfolios);
+        var quotes = await LoadQuotesAsync(portfolios, fx);
 
-        return portfolios.Select(p => ToSummaryDto(p, ValuePortfolio(p, quotes))).ToList();
+        return portfolios.Select(p => ToSummaryDto(p, ValuePortfolio(p, quotes), fx)).ToList();
     }
 
     public async Task<PortfolioDetailDto?> GetPortfolioDetailAsync(string userId, int portfolioId)
@@ -73,12 +82,12 @@ public class PortfolioService
 
         if (portfolio == null) return null;
 
-        var quotes = await LoadQuotesAsync(new[] { portfolio });
+        var quotes = await LoadQuotesAsync(new[] { portfolio }, await RatesForAsync(new[] { portfolio }));
         var valuation = ValuePortfolio(portfolio, quotes);
         var activity = _stocks.GetCachedActivity();
 
         var holdingDtos = portfolio.Holdings
-            .Select(h => BuildHoldingDto(h, portfolio.Type, quotes, valuation.Value, activity))
+            .Select(h => BuildHoldingDto(h, portfolio, quotes, valuation.Value, activity))
             .ToList();
 
         var realized = await _db.PortfolioTransactions.AsNoTracking()
@@ -127,8 +136,10 @@ public class PortfolioService
 
         if (portfolio == null) return (false, "Portfolio not found.", null);
 
-        var symbol    = req.Symbol.ToUpperInvariant();
-        var assetType = portfolio.Type == PortfolioType.Stocks ? AssetType.Stock : AssetType.Crypto;
+        var symbol    = req.Symbol.Trim().ToUpperInvariant();
+        if (AssetClassRegistry.ValidateSymbol(portfolio.Type, portfolio.BaseCurrency, symbol) is { } invalid)
+            return (false, invalid, null);
+        var assetType = AssetClassRegistry.For(portfolio.Type).HoldingAssetType;
 
         var existing = portfolio.Holdings.FirstOrDefault(h => h.Symbol == symbol);
         if (existing != null)
@@ -161,10 +172,10 @@ public class PortfolioService
         await _db.SaveChangesAsync();
 
         // Return the holding DTO with current price (weight relative to the updated portfolio)
-        var quotes = await LoadQuotesAsync(new[] { portfolio });
+        var quotes = await LoadQuotesAsync(new[] { portfolio }, await RatesForAsync(new[] { portfolio }));
         var valuation = ValuePortfolio(portfolio, quotes);
         var h = existing ?? portfolio.Holdings.Last();
-        var dto = BuildHoldingDto(h, portfolio.Type, quotes, valuation.Value, _stocks.GetCachedActivity());
+        var dto = BuildHoldingDto(h, portfolio, quotes, valuation.Value, _stocks.GetCachedActivity());
         return (true, "Holding saved.", dto);
     }
 
@@ -189,55 +200,92 @@ public class PortfolioService
     // ─────────────────────────────────────────────────────────────────────────
 
     public async Task<NetWorthOverviewDto> GetNetWorthAsync(string userId)
+        => (await GetBookAsync(userId, includeHoldings: false)).NetWorth;
+
+    /// <summary>A holding with the portfolio it sits in, for cross-portfolio views (dashboard movers).</summary>
+    public sealed record BookHolding(PortfolioSummaryDto Portfolio, HoldingDto Holding);
+
+    /// <summary>Net worth plus (optionally) every holding, priced once — what the dashboard needs.</summary>
+    public sealed record Book(NetWorthOverviewDto NetWorth, List<BookHolding> Holdings, FxRates Rates);
+
+    public async Task<Book> GetBookAsync(string userId, bool includeHoldings, CancellationToken ct = default)
     {
-        var portfolios = await _db.Portfolios
+        var portfolios = await _db.Portfolios.AsNoTracking()
             .Include(p => p.Holdings)
             .Where(p => p.UserId == userId)
-            .ToListAsync();
+            .ToListAsync(ct);
 
-        // Get the exchange rates from DB
-        decimal usdtToLkr = await GetExchangeRateAsync("USDT", "LKR");
-        decimal lkrToUsdt = await GetExchangeRateAsync("LKR", "USDT");
+        var fx = await RatesForAsync(portfolios, ct);
+        var quotes = await LoadQuotesAsync(portfolios, fx);
+        var activity = includeHoldings ? _stocks.GetCachedActivity() : null;
 
-        if (lkrToUsdt == 0 && usdtToLkr > 0) lkrToUsdt = 1m / usdtToLkr; // fallback
-
-        var quotes = await LoadQuotesAsync(portfolios);
-
-        decimal totalNetWorthLkr = 0;
-        decimal totalNetWorthUsdt = 0;
-        decimal totalPnlLkr      = 0;
-        decimal totalPnlUsdt     = 0;
-        decimal totalCashLkr     = 0;
+        decimal totalNetWorthLkr = 0, totalNetWorthUsdt = 0, totalPnlLkr = 0, totalPnlUsdt = 0;
+        decimal totalCashLkr = 0, totalTodayLkr = 0, totalTodayUsdt = 0, totalCostLkr = 0;
         var summaries = new List<PortfolioSummaryDto>();
+        var holdings = new List<BookHolding>();
+        var byClass = new Dictionary<PortfolioType, AssetClassAllocationDto>();
 
-        foreach (var p in portfolios)
+        foreach (var p in portfolios.OrderByDescending(p => p.CreatedAt))
         {
             var v = ValuePortfolio(p, quotes);
-
-            // Convert to display currency
-            decimal rateToLkr = GetConversionRate(p.BaseCurrency, "LKR", usdtToLkr, lkrToUsdt);
-            decimal rateToUsdt = GetConversionRate(p.BaseCurrency, "USDT", usdtToLkr, lkrToUsdt);
+            var rateToLkr = fx.Rate(p.BaseCurrency, "LKR");
+            var rateToUsdt = fx.Rate(p.BaseCurrency, "USDT");
 
             totalNetWorthLkr  += v.Value * rateToLkr;
             totalNetWorthUsdt += v.Value * rateToUsdt;
             totalPnlLkr       += v.ProfitLoss * rateToLkr;
             totalPnlUsdt      += v.ProfitLoss * rateToUsdt;
             totalCashLkr      += v.Cash * rateToLkr;
+            totalTodayLkr     += v.TodayProfitLoss * rateToLkr;
+            totalTodayUsdt    += v.TodayProfitLoss * rateToUsdt;
+            totalCostLkr      += v.Cost * rateToLkr;
 
-            summaries.Add(ToSummaryDto(p, v));
+            var summary = ToSummaryDto(p, v, fx);
+            summaries.Add(summary);
+
+            var info = AssetClassRegistry.For(p.Type);
+            if (!byClass.TryGetValue(p.Type, out var slice))
+                byClass[p.Type] = slice = new AssetClassAllocationDto { AssetClass = info.Key, Label = info.Label };
+            slice.ValueLkr += v.Value * rateToLkr;
+            slice.CashLkr += v.Cash * rateToLkr;
+            slice.ProfitLossLkr += v.ProfitLoss * rateToLkr;
+            slice.TodayProfitLossLkr += v.TodayProfitLoss * rateToLkr;
+            slice.PortfolioCount++;
+            slice.HoldingCount += p.Holdings.Count;
+
+            if (includeHoldings)
+                foreach (var h in p.Holdings)
+                    holdings.Add(new BookHolding(summary, BuildHoldingDto(h, p, quotes, v.Value, activity)));
         }
 
-        return new NetWorthOverviewDto
+        foreach (var slice in byClass.Values)
+        {
+            slice.Percent = totalNetWorthLkr > 0 ? Math.Round(slice.ValueLkr / totalNetWorthLkr * 100, 2) : 0;
+            slice.ValueLkr = Math.Round(slice.ValueLkr, 2);
+            slice.CashLkr = Math.Round(slice.CashLkr, 2);
+            slice.ProfitLossLkr = Math.Round(slice.ProfitLossLkr, 2);
+            slice.TodayProfitLossLkr = Math.Round(slice.TodayProfitLossLkr, 2);
+        }
+
+        var previousLkr = totalNetWorthLkr - totalTodayLkr;
+        var netWorth = new NetWorthOverviewDto
         {
             TotalNetWorthLkr = totalNetWorthLkr,
             TotalNetWorthUsdt = totalNetWorthUsdt,
             TotalProfitLossLkr = totalPnlLkr,
             TotalProfitLossUsdt = totalPnlUsdt,
             TotalCashLkr = totalCashLkr,
-            UsdtToLkrRate = usdtToLkr,
-            LkrToUsdtRate = lkrToUsdt,
+            TotalCostLkr = Math.Round(totalCostLkr, 2),
+            TodayProfitLossLkr = Math.Round(totalTodayLkr, 2),
+            TodayProfitLossUsdt = Math.Round(totalTodayUsdt, 4),
+            TodayProfitLossPercent = previousLkr > 0 ? Math.Round(totalTodayLkr / previousLkr * 100, 2) : 0,
+            UsdtToLkrRate = fx.UsdtToLkr,
+            LkrToUsdtRate = fx.LkrToUsdt,
+            UsdToLkrRate = Math.Round(fx.UsdToLkr, 4),
+            Allocation = byClass.Values.OrderByDescending(a => a.ValueLkr).ToList(),
             Portfolios = summaries
         };
+        return new Book(netWorth, holdings, fx);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -261,7 +309,10 @@ public class PortfolioService
         if (portfolio == null) return (false, "Portfolio not found.", null);
 
         var isStock = portfolio.Type == PortfolioType.Stocks;
+        var assetClass = AssetClassRegistry.For(portfolio.Type);
         var symbol = req.Symbol.Trim().ToUpperInvariant();
+        if (AssetClassRegistry.ValidateSymbol(portfolio.Type, portfolio.BaseCurrency, symbol) is { } invalid)
+            return (false, invalid, null);
         var gross = req.Quantity * req.Price;
         var holding = portfolio.Holdings.FirstOrDefault(h => h.Symbol == symbol);
         var ccy = portfolio.BaseCurrency;
@@ -279,7 +330,7 @@ public class PortfolioService
             }
             else
             {
-                fees = req.Fees ?? Math.Round(gross * DefaultCryptoFeeRate, 8);
+                fees = req.Fees ?? Math.Round(gross * assetClass.DefaultFeeRate, 8);
                 cashCost = gross + fees;
                 costAdded = cashCost;
             }
@@ -295,7 +346,7 @@ public class PortfolioService
                 {
                     PortfolioId = portfolioId,
                     Symbol = symbol,
-                    AssetType = isStock ? AssetType.Stock : AssetType.Crypto,
+                    AssetType = assetClass.HoldingAssetType,
                     Quantity = req.Quantity,
                     AverageBuyPrice = costAdded / req.Quantity,
                     Notes = req.Notes,
@@ -330,7 +381,7 @@ public class PortfolioService
             }
             else
             {
-                fees = req.Fees ?? Math.Round(gross * DefaultCryptoFeeRate, 8);
+                fees = req.Fees ?? Math.Round(gross * assetClass.DefaultFeeRate, 8);
                 proceeds = gross - fees;
                 costBasis = req.Quantity * holding.AverageBuyPrice;
             }
@@ -464,33 +515,120 @@ public class PortfolioService
     // Private helpers
     // ─────────────────────────────────────────────────────────────────────────
 
-    public async Task SyncHoldingsAsync(int portfolioId, string userId, List<ParsedHoldingDto> parsedHoldings)
+    /// <summary>
+    /// Brings a stocks portfolio in line with a broker (ATrad) holdings report <b>through the ledger</b>
+    /// instead of wiping it: holdings are matched by CSE code and only the differences are applied.
+    ///   new position      → Buy at the report's average price
+    ///   more shares       → Buy of the extra shares at the implied price
+    ///                        ((new qty × new avg − old qty × old avg) ÷ extra shares)
+    ///   fewer shares      → HoldingAdjustment (the report has no sale price, so no realised P/L)
+    ///   average corrected → HoldingAdjustment
+    ///   not in the report → holding removed + HoldingAdjustment
+    /// Cash is never moved (the report doesn't show how positions were paid for); unchanged holdings keep
+    /// their id, notes and history. Null when the portfolio isn't the user's.
+    /// </summary>
+    public async Task<(bool Success, string Message, PortfolioSyncResultDto? Result)> SyncHoldingsAsync(
+        int portfolioId, string userId, List<ParsedHoldingDto> parsedHoldings)
     {
         var portfolio = await _db.Portfolios
             .Include(p => p.Holdings)
             .FirstOrDefaultAsync(p => p.Id == portfolioId && p.UserId == userId);
+        if (portfolio == null) return (false, "Portfolio not found.", null);
+        if (portfolio.Type != PortfolioType.Stocks)
+            return (false, "Broker reports can only be synced into a stocks portfolio.", null);
 
-        if (portfolio == null) return;
+        // The report may list a code twice (e.g. separate CDS accounts): combine at a weighted average.
+        var target = parsedHoldings
+            .Where(h => !string.IsNullOrWhiteSpace(h.Symbol) && h.Quantity > 0)
+            .GroupBy(h => CseSymbols.ToLookup(h.Symbol.Trim().ToUpperInvariant()))
+            .ToDictionary(
+                g => g.Key,
+                g =>
+                {
+                    var qty = g.Sum(h => h.Quantity);
+                    return (Quantity: qty, Average: g.Sum(h => h.Quantity * h.AverageBuyPrice) / qty);
+                });
 
-        // Remove existing holdings
-        Record(portfolio, PortfolioTransactionType.HoldingAdjustment, null, null, null, fees: 0, cashChange: 0,
-            notes: $"Holdings replaced from broker file ({portfolio.Holdings.Count} → {parsedHoldings.Count})");
-        _db.PortfolioHoldings.RemoveRange(portfolio.Holdings);
+        var result = new PortfolioSyncResultDto();
+        const string source = "ATrad sync";
+        static string Q(decimal q) => q.ToString("#,0.####");
+        static string P(decimal p) => p.ToString("#,0.00##");
 
-        // Add new holdings from PDF
-        foreach (var h in parsedHoldings)
+        // Existing holdings, matched by normalised code ("COMB" and "COMB.N0000" are the same stock).
+        foreach (var holding in portfolio.Holdings.ToList())
         {
+            var key = CseSymbols.ToLookup(holding.Symbol);
+            if (!target.Remove(key, out var t))
+            {
+                Record(portfolio, PortfolioTransactionType.HoldingAdjustment, holding.Symbol, -holding.Quantity,
+                    holding.AverageBuyPrice, fees: 0, cashChange: 0,
+                    $"{source}: no longer in the report (was {Q(holding.Quantity)} @ {P(holding.AverageBuyPrice)})");
+                _db.PortfolioHoldings.Remove(holding);
+                result.Changes.Add(new PortfolioSyncChangeDto { Symbol = holding.Symbol, Action = "Removed", OldQuantity = holding.Quantity, OldAverage = holding.AverageBuyPrice });
+                result.Removed++;
+                continue;
+            }
+
+            var (newQty, newAvg) = (t.Quantity, Math.Round(t.Average, 8));
+            var (oldQty, oldAvg) = (holding.Quantity, holding.AverageBuyPrice);
+            if (newQty == oldQty && Math.Abs(newAvg - oldAvg) < 0.0001m)
+            {
+                result.Unchanged++;
+                continue;
+            }
+
+            var change = new PortfolioSyncChangeDto
+            {
+                Symbol = holding.Symbol, OldQuantity = oldQty, OldAverage = oldAvg, NewQuantity = newQty, NewAverage = newAvg,
+            };
+            if (newQty > oldQty)
+            {
+                var added = newQty - oldQty;
+                var implied = (newQty * newAvg - oldQty * oldAvg) / added;
+                var price = implied > 0 ? Math.Round(implied, 4) : newAvg;
+                Record(portfolio, PortfolioTransactionType.Buy, holding.Symbol, added, price, fees: 0, cashChange: 0,
+                    $"{source}: {Q(oldQty)} → {Q(newQty)} shares, avg {P(oldAvg)} → {P(newAvg)}" +
+                    (implied > 0 ? " (price implied by the new average)" : ""));
+                change.Action = "Bought";
+            }
+            else
+            {
+                Record(portfolio, PortfolioTransactionType.HoldingAdjustment, holding.Symbol, newQty - oldQty, newAvg,
+                    fees: 0, cashChange: 0,
+                    newQty < oldQty
+                        ? $"{source}: {Q(oldQty)} → {Q(newQty)} shares (sold or transferred; the report has no sale price)"
+                        : $"{source}: average {P(oldAvg)} → {P(newAvg)}");
+                change.Action = newQty < oldQty ? "Reduced" : "AverageCorrected";
+            }
+
+            holding.Quantity = newQty;
+            holding.AverageBuyPrice = newAvg;
+            holding.UpdatedAt = DateTime.UtcNow;
+            result.Changes.Add(change);
+            result.Updated++;
+        }
+
+        // Codes only in the report: new positions.
+        foreach (var (symbol, t) in target)
+        {
+            var avg = Math.Round(t.Average, 8);
             portfolio.Holdings.Add(new PortfolioHolding
             {
                 PortfolioId = portfolioId,
-                Symbol = h.Symbol.ToUpperInvariant(),
-                AssetType = portfolio.Type == PortfolioType.Stocks ? AssetType.Stock : AssetType.Crypto,
-                Quantity = h.Quantity,
-                AverageBuyPrice = h.AverageBuyPrice
+                Symbol = symbol,
+                AssetType = AssetType.Stock,
+                Quantity = t.Quantity,
+                AverageBuyPrice = avg,
             });
+            Record(portfolio, PortfolioTransactionType.Buy, symbol, t.Quantity, avg, fees: 0, cashChange: 0,
+                $"{source}: new position");
+            result.Changes.Add(new PortfolioSyncChangeDto { Symbol = symbol, Action = "Added", NewQuantity = t.Quantity, NewAverage = avg });
+            result.Added++;
         }
 
         await _db.SaveChangesAsync();
+        result.Count = parsedHoldings.Count;
+        return (true, "Synced.", result);
     }
 
     /// <summary>Current and previous-session price for one holding.</summary>
@@ -507,15 +645,28 @@ public class PortfolioService
         public static readonly Valuation Empty = new(0, 0, 0, 0, 0, 0, 0, 0);
     }
 
-    /// <summary>Key into the quote map: CSE symbols are normalised ("COMB" → "COMB.N0000").</summary>
-    private static string QuoteKey(PortfolioType type, string symbol) =>
-        type == PortfolioType.Crypto ? "C:" + symbol.ToUpperInvariant() : "S:" + CseSymbols.ToLookup(symbol);
+    /// <summary>
+    /// Key into the quote map: CSE symbols are normalised ("COMB" → "COMB.N0000"); metals and currencies
+    /// are priced in the portfolio's base currency, so it is part of their key.
+    /// </summary>
+    private static string QuoteKey(Portfolio p, string symbol) => p.Type switch
+    {
+        PortfolioType.Stocks => "S:" + CseSymbols.ToLookup(symbol),
+        PortfolioType.Crypto => "C:" + symbol.ToUpperInvariant(),
+        _ => $"{p.Type}:{p.BaseCurrency}:{symbol.ToUpperInvariant()}",
+    };
+
+    /// <summary>FX for a set of portfolios; makes sure the feed is loaded when metals / forex need it.</summary>
+    private Task<FxRates> RatesForAsync(IEnumerable<Portfolio> portfolios, CancellationToken ct = default)
+        => _fx.GetRatesAsync(
+            needFeed: portfolios.Any(p => p.Type is PortfolioType.Metals or PortfolioType.Forex && p.Holdings.Count > 0), ct);
 
     /// <summary>
     /// Prices every holding of the given portfolios: one Stocks query for all CSE symbols,
-    /// Binance's in-memory 24h tickers for crypto (previous close = 24h open).
+    /// Binance's in-memory 24h tickers for crypto (previous close = 24h open), COMEX futures × FX for
+    /// metals and FX rates for currencies (previous close = the feed's previous close).
     /// </summary>
-    private async Task<Dictionary<string, Quote>> LoadQuotesAsync(IEnumerable<Portfolio> portfolios)
+    private async Task<Dictionary<string, Quote>> LoadQuotesAsync(IEnumerable<Portfolio> portfolios, FxRates fx)
     {
         var quotes = new Dictionary<string, Quote>(StringComparer.OrdinalIgnoreCase);
         var cseSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -530,11 +681,36 @@ public class PortfolioService
                     continue;
                 }
 
-                var key = QuoteKey(p.Type, h.Symbol);
+                var key = QuoteKey(p, h.Symbol);
                 if (quotes.ContainsKey(key)) continue;
-                var ticker = _binance.GetTicker(h.Symbol);
-                var price = ticker?.LastPrice ?? _binance.Prices.GetValueOrDefault(h.Symbol.ToUpperInvariant(), 0);
-                quotes[key] = new Quote(price, ticker?.OpenPrice ?? 0, null);
+
+                switch (p.Type)
+                {
+                    case PortfolioType.Crypto:
+                    {
+                        var ticker = _binance.GetTicker(h.Symbol);
+                        var price = ticker?.LastPrice ?? _binance.Prices.GetValueOrDefault(h.Symbol.ToUpperInvariant(), 0);
+                        quotes[key] = new Quote(price, ticker?.OpenPrice ?? 0, null);
+                        break;
+                    }
+                    case PortfolioType.Metals:
+                    {
+                        var inst = AssetClassRegistry.Instrument(p.Type, h.Symbol);
+                        var feed = inst?.QuoteSymbol is { } qs ? _globalQuotes.Quote(qs) : null;
+                        if (inst == null || feed is not { Price: > 0 }) { quotes[key] = new Quote(0, 0, inst?.Name); break; }
+                        var rate = fx.Rate(inst.QuoteCurrency, p.BaseCurrency);
+                        var prevRate = fx.PreviousRate(inst.QuoteCurrency, p.BaseCurrency);
+                        quotes[key] = new Quote(feed.Price * rate, feed.PreviousClose * prevRate, inst.Name);
+                        break;
+                    }
+                    case PortfolioType.Forex:
+                    {
+                        var inst = AssetClassRegistry.Instrument(p.Type, h.Symbol);
+                        quotes[key] = new Quote(
+                            fx.Rate(h.Symbol, p.BaseCurrency), fx.PreviousRate(h.Symbol, p.BaseCurrency), inst?.Name);
+                        break;
+                    }
+                }
             }
         }
 
@@ -555,9 +731,9 @@ public class PortfolioService
     }
 
     private static (decimal Price, decimal PreviousClose) PriceOf(
-        PortfolioHolding h, PortfolioType type, Dictionary<string, Quote> quotes)
+        PortfolioHolding h, Portfolio p, Dictionary<string, Quote> quotes)
     {
-        if (!quotes.TryGetValue(QuoteKey(type, h.Symbol), out var q)) return (0, 0);
+        if (!quotes.TryGetValue(QuoteKey(p, h.Symbol), out var q)) return (0, 0);
         // No previous close (e.g. first listing day): treat today's change as zero.
         return (q.Price, q.PreviousClose > 0 ? q.PreviousClose : q.Price);
     }
@@ -575,7 +751,7 @@ public class PortfolioService
         decimal value = 0, cost = 0, previousValue = 0;
         foreach (var h in p.Holdings)
         {
-            var (price, prevClose) = PriceOf(h, p.Type, quotes);
+            var (price, prevClose) = PriceOf(h, p, quotes);
             value         += h.Quantity * price;
             cost          += CostOf(h, isStock);
             previousValue += h.Quantity * prevClose;
@@ -597,12 +773,12 @@ public class PortfolioService
     }
 
     private static HoldingDto BuildHoldingDto(
-        PortfolioHolding h, PortfolioType type, Dictionary<string, Quote> quotes, decimal portfolioValue,
+        PortfolioHolding h, Portfolio p, Dictionary<string, Quote> quotes, decimal portfolioValue,
         IReadOnlyDictionary<string, StockActivityDto>? activity)
     {
-        var isStock = type == PortfolioType.Stocks;
-        quotes.TryGetValue(QuoteKey(type, h.Symbol), out var quote);
-        var (currentPrice, prevClose) = PriceOf(h, type, quotes);
+        var isStock = p.Type == PortfolioType.Stocks;
+        quotes.TryGetValue(QuoteKey(p, h.Symbol), out var quote);
+        var (currentPrice, prevClose) = PriceOf(h, p, quotes);
 
         decimal currentValue = h.Quantity * currentPrice;
         decimal cost         = CostOf(h, isStock);
@@ -639,29 +815,19 @@ public class PortfolioService
         };
     }
 
-    private async Task<decimal> GetExchangeRateAsync(string from, string to)
+    private static PortfolioSummaryDto ToSummaryDto(Portfolio p, Valuation v, FxRates fx)
     {
-        var rate = await _db.CurrencyExchangeRates
-            .AsNoTracking()
-            .FirstOrDefaultAsync(r => r.FromCurrency == from && r.ToCurrency == to);
-
-        // Fallback: 1:1 if no rate seeded yet (same currency or rate not loaded)
-        return rate?.Rate ?? (from == to ? 1m : 0m);
-    }
-
-    private static decimal GetConversionRate(string fromCurrency, string toCurrency, decimal usdtToLkr, decimal lkrToUsdt)
-    {
-        if (fromCurrency == toCurrency) return 1m;
-        if (fromCurrency == "USDT" && toCurrency == "LKR") return usdtToLkr;
-        if (fromCurrency == "LKR"  && toCurrency == "USDT") return lkrToUsdt;
-        return 1m; // Default: no conversion if pair not handled
-    }
-
-    private static PortfolioSummaryDto ToSummaryDto(Portfolio p, Valuation v) => new()
-    {
+        var toLkr = fx.Rate(p.BaseCurrency, "LKR");
+        return new()
+        {
         Id                     = p.Id,
         Name                   = p.Name,
         Type                   = p.Type.ToString(),
+        AssetClass             = AssetClassRegistry.For(p.Type).Key,
+        RateToLkr              = toLkr,
+        RateToUsdt             = fx.Rate(p.BaseCurrency, "USDT"),
+        TotalValueLkr          = Math.Round(v.Value * toLkr, 2),
+        TodayProfitLossLkr     = Math.Round(v.TodayProfitLoss * toLkr, 2),
         BaseCurrency           = p.BaseCurrency,
         Description            = p.Description,
         TotalValue             = Math.Round(v.Value, 4),
@@ -673,7 +839,8 @@ public class PortfolioService
         TodayProfitLossPercent = Math.Round(v.TodayProfitLossPercent, 2),
         HoldingCount           = p.Holdings.Count,
         CreatedAt              = p.CreatedAt
-    };
+        };
+    }
 
     private static PortfolioDetailDto ToDetailDto(
         Portfolio portfolio, List<HoldingDto> holdings, Valuation v, decimal realizedProfitLoss)
@@ -682,6 +849,7 @@ public class PortfolioService
             Id                     = portfolio.Id,
             Name                   = portfolio.Name,
             Type                   = portfolio.Type.ToString(),
+            AssetClass             = AssetClassRegistry.For(portfolio.Type).Key,
             BaseCurrency           = portfolio.BaseCurrency,
             Description            = portfolio.Description,
             TotalValue             = Math.Round(v.Value, 4),

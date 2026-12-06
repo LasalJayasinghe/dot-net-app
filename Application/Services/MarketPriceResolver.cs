@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 namespace dotnetApp.Application.Services;
 
 /// <summary>What an alert symbol refers to.</summary>
-public enum AlertAssetType { Stock, Index, Crypto, Fx }
+public enum AlertAssetType { Stock, Index, Crypto, Fx, Commodity }
 
 /// <summary>Display info for a non-stock alert symbol.</summary>
 public sealed record MarketSymbolInfo(string Symbol, string Label, AlertAssetType Type, string? Unit, int Decimals);
@@ -15,6 +15,7 @@ public sealed record MarketSymbolInfo(string Symbol, string Label, AlertAssetTyp
 ///   ASPI / SNPSL20 → CseMarketIndices (AlertJob, every 5 min while open)
 ///   BTCUSDT / SOLUSDT → BinanceService live WebSocket tickers
 ///   USDTLKR → CurrencyExchangeRates (Binance P2P rate, ExchangeRateJob)
+///   XAUUSD / XAGUSD / USDLKR → global-markets feed (COMEX gold / silver futures, official USD/LKR; every 5 min)
 /// Non-stock symbols contain no dot, so they can never collide with CSE codes like "COMB.N0000".
 /// </summary>
 public class MarketPriceResolver
@@ -38,15 +39,29 @@ public class MarketPriceResolver
         ["ADAUSDT"] = new("ADAUSDT", "ADA/USDT", AlertAssetType.Crypto, "USDT", 4),
         ["DOGEUSDT"] = new("DOGEUSDT", "DOGE/USDT", AlertAssetType.Crypto, "USDT", 5),
         [UsdtLkr] = new(UsdtLkr, "USDT/LKR", AlertAssetType.Fx, "LKR", 2),
+        // Gold & Silver and Forex portfolios (fed by GlobalMarketsJob).
+        ["XAUUSD"] = new("XAUUSD", "Gold (USD/oz)", AlertAssetType.Commodity, "USD", 2),
+        ["XAGUSD"] = new("XAGUSD", "Silver (USD/oz)", AlertAssetType.Commodity, "USD", 3),
+        ["USDLKR"] = new("USDLKR", "USD/LKR (official)", AlertAssetType.Fx, "LKR", 2),
+    };
+
+    /// <summary>Alert symbol → global-markets feed symbol.</summary>
+    private static readonly Dictionary<string, string> FeedSymbols = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["XAUUSD"] = "GC=F",
+        ["XAGUSD"] = "SI=F",
+        ["USDLKR"] = "LKR=X",
     };
 
     private readonly AppDbContext _db;
     private readonly BinanceService _binance;
+    private readonly GlobalMarketStore _global;
 
-    public MarketPriceResolver(AppDbContext db, BinanceService binance)
+    public MarketPriceResolver(AppDbContext db, BinanceService binance, GlobalMarketStore global)
     {
         _db = db;
         _binance = binance;
+        _global = global;
     }
 
     public static IReadOnlyCollection<MarketSymbolInfo> MarketSymbols => Markets.Values;
@@ -127,6 +142,11 @@ public class MarketPriceResolver
             var price = _binance.GetTicker(key)?.LastPrice ?? _binance.Prices.GetValueOrDefault(key, 0);
             if (price > 0) result[s] = price;
         }
+
+        // Gold, silver, official USD/LKR (global-markets feed, in memory)
+        foreach (var s in requested)
+            if (FeedSymbols.TryGetValue(s, out var feed) && _global.Quote(feed) is { Price: > 0 } q)
+                result[s] = q.Price;
 
         // USDT → LKR (Binance P2P)
         if (requested.Any(s => s.Equals(UsdtLkr, StringComparison.OrdinalIgnoreCase)))

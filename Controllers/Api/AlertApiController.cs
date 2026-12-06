@@ -40,7 +40,7 @@ public class AlertApiController : ControllerBase
             fireOnce = alert.FireOnce,
             lastTriggeredAt = alert.LastTriggeredAt,
             createdAt = alert.CreatedAt,
-            // "Stock" | "Index" | "Crypto" | "Fx" (index/crypto/FX symbols: ASPI, SNPSL20, BTCUSDT, SOLUSDT, USDTLKR)
+            // "Stock" | "Index" | "Crypto" | "Fx" | "Commodity" (ASPI, SNPSL20, BTCUSDT…, USDTLKR, USDLKR, XAUUSD, XAGUSD)
             assetType = MarketPriceResolver.AssetTypeOf(alert.Symbol).ToString(),
             label = MarketPriceResolver.LabelOf(alert.Symbol),
         };
