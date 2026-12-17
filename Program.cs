@@ -50,14 +50,27 @@ var builder = WebApplication.CreateBuilder(args);
 // Required for ExcelDataReader
 System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
 
+// ServerVersion.AutoDetect opens a connection, so it fails when MySQL is not running. Detect once at
+// startup: in Development, fall back to the version the deploy stack runs (mysql:8.4 in
+// deploy/docker-compose.yml) and skip the database start-up work below, so the API can run without a
+// database. Every other environment still fails fast, as before.
+var dbConnectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+var databaseAvailable = true;
+ServerVersion dbServerVersion;
+try
+{
+    dbServerVersion = ServerVersion.AutoDetect(dbConnectionString);
+}
+catch (Exception ex) when (builder.Environment.IsDevelopment())
+{
+    databaseAvailable = false;
+    dbServerVersion = new MySqlServerVersion(new Version(8, 4, 0));
+    Log.Warning("MySQL is not reachable ({Error}). Starting without a database: migrations and role seeding are skipped, and database-backed routes will fail.", ex.Message);
+}
+
 builder.Services.AddDbContext<AppDbContext>(options =>
 {
-    var cs = builder.Configuration.GetConnectionString("DefaultConnection");
-
-    options.UseMySql(
-        cs,
-        ServerVersion.AutoDetect(cs)
-    );
+    options.UseMySql(dbConnectionString, dbServerVersion);
 });
 
 // Use Serilog instead of default logging
@@ -406,43 +419,46 @@ if (!app.Environment.IsDevelopment())
     app.UseHsts();
 }
 
-using (var scope = app.Services.CreateScope())
+if (databaseAvailable)
 {
-    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-
-    try
+    using (var scope = app.Services.CreateScope())
     {
-        if (db.Database.CanConnect())
-        {
-            Console.WriteLine("✅ Database connection SUCCESS");
-        }
-        else
-        {
-            Console.WriteLine("❌ Database connection FAILED");
-        }
-    }
-    catch (Exception ex)
-    {
-        Console.WriteLine("❌ Database ERROR: " + ex.Message);
-    }
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-    // Apply pending EF migrations before anything touches the schema (the role seeder below, the
-    // background jobs). Deploys therefore migrate themselves. Off in Development so a local run never
-    // alters a database you didn't ask it to; force either way with Database:AutoMigrate.
-    // A failed migration stops startup on purpose: running on a half-migrated schema is worse.
-    if (app.Configuration.GetValue("Database:AutoMigrate", !app.Environment.IsDevelopment()))
-    {
-        var startupLogger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Migrations");
-        var pending = (await db.Database.GetPendingMigrationsAsync()).ToList();
-        if (pending.Count > 0)
+        try
         {
-            startupLogger.LogInformation("Applying {Count} pending migration(s): {Names}", pending.Count, string.Join(", ", pending));
-            await db.Database.MigrateAsync();
-            startupLogger.LogInformation("Migrations applied.");
+            if (db.Database.CanConnect())
+            {
+                Console.WriteLine("✅ Database connection SUCCESS");
+            }
+            else
+            {
+                Console.WriteLine("❌ Database connection FAILED");
+            }
         }
-    }
+        catch (Exception ex)
+        {
+            Console.WriteLine("❌ Database ERROR: " + ex.Message);
+        }
 
-    await RoleSeeder.SeedRolesAndPermissionsAsync(scope.ServiceProvider);
+        // Apply pending EF migrations before anything touches the schema (the role seeder below, the
+        // background jobs). Deploys therefore migrate themselves. Off in Development so a local run never
+        // alters a database you didn't ask it to; force either way with Database:AutoMigrate.
+        // A failed migration stops startup on purpose: running on a half-migrated schema is worse.
+        if (app.Configuration.GetValue("Database:AutoMigrate", !app.Environment.IsDevelopment()))
+        {
+            var startupLogger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Migrations");
+            var pending = (await db.Database.GetPendingMigrationsAsync()).ToList();
+            if (pending.Count > 0)
+            {
+                startupLogger.LogInformation("Applying {Count} pending migration(s): {Names}", pending.Count, string.Join(", ", pending));
+                await db.Database.MigrateAsync();
+                startupLogger.LogInformation("Migrations applied.");
+            }
+        }
+
+        await RoleSeeder.SeedRolesAndPermissionsAsync(scope.ServiceProvider);
+    }
 }
 
 app.UseSerilogRequestLogging();

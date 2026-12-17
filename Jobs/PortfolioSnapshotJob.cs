@@ -9,13 +9,16 @@ using Microsoft.Extensions.Logging;
 namespace dotnetApp.Jobs;
 
 /// <summary>
-/// Records an hourly valuation of every user's portfolios so the dashboard can graph
-/// how total portfolio value moves over time. Captures run on the top of each hour,
-/// which keeps the x-axis evenly spaced regardless of when the app was started.
+/// Records portfolio valuations so the dashboard can graph how portfolio value moves over time.
+/// The job wakes on every quarter-hour (UTC, which is also a Colombo quarter-hour):
+///   • on the top of each hour: net worth plus every Crypto / Metals / Forex portfolio, around the clock;
+///   • on each quarter-hour while the CSE is open (plus one closing capture after the bell): Stocks portfolios.
+/// Stocks portfolios are not captured outside the session — their value cannot move then, and those
+/// flat points are what turned the CSE graph into a heartbeat.
 /// </summary>
 public class PortfolioSnapshotJob : BackgroundService
 {
-    private static readonly TimeSpan Interval = TimeSpan.FromHours(1);
+    private static readonly TimeSpan Tick = PortfolioSnapshotService.CseInterval;
 
     /// <summary>
     /// Gives the live price feeds (Binance socket, CSE polling job) time to warm up
@@ -34,24 +37,30 @@ public class PortfolioSnapshotJob : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("PortfolioSnapshotJob started — capturing portfolio value every hour.");
+        _logger.LogInformation(
+            "PortfolioSnapshotJob started — hourly net worth / non-stock portfolios, every {Minutes} min for Stocks while the CSE is open.",
+            Tick.TotalMinutes);
 
         try
         {
             await Task.Delay(StartupDelay, stoppingToken);
-            await CaptureAsync(stoppingToken);
+            await CaptureAsync(DateTime.UtcNow, isStartup: true, stoppingToken);
 
-            // Align to the top of the next hour, then tick hourly from there.
-            var now       = DateTime.UtcNow;
-            var nextHour  = PortfolioSnapshotService.TruncateToHour(now).AddHours(1);
-            var untilHour = nextHour - now;
-            if (untilHour > TimeSpan.Zero)
-                await Task.Delay(untilHour, stoppingToken);
-
-            using var timer = new PeriodicTimer(Interval);
-            while (await timer.WaitForNextTickAsync(stoppingToken))
+            // Sleep to each quarter-hour boundary rather than using a PeriodicTimer, so the
+            // schedule never drifts off the boundaries the graph's x-axis is built on.
+            var lastSlot = DateTime.MinValue;
+            while (!stoppingToken.IsCancellationRequested)
             {
-                await CaptureAsync(stoppingToken);
+                var now  = DateTime.UtcNow;
+                var slot = PortfolioSnapshotService.Truncate(now, Tick) + Tick;
+                if (slot <= lastSlot) slot = lastSlot + Tick; // a delay that woke a hair early
+
+                var wait = slot - now;
+                if (wait > TimeSpan.Zero)
+                    await Task.Delay(wait, stoppingToken);
+
+                lastSlot = slot;
+                await CaptureAsync(slot, isStartup: false, stoppingToken);
             }
         }
         catch (OperationCanceledException)
@@ -60,15 +69,27 @@ public class PortfolioSnapshotJob : BackgroundService
         }
     }
 
-    private async Task CaptureAsync(CancellationToken ct)
+    private async Task CaptureAsync(DateTime slotUtc, bool isStartup, CancellationToken ct)
     {
         try
         {
             using var scope = _scopeFactory.CreateScope();
             var service = scope.ServiceProvider.GetRequiredService<PortfolioSnapshotService>();
 
-            var written = await service.CaptureAllAsync(ct);
-            _logger.LogInformation("Portfolio snapshot cycle complete — wrote {Count} row(s).", written);
+            // Hourly series: on the top of the hour, and once at startup (overwrites the current hour's rows).
+            DateTime? hourlyBucket = isStartup || slotUtc.Minute == 0
+                ? PortfolioSnapshotService.TruncateToHour(slotUtc)
+                : null;
+
+            var cseSlot = PortfolioSnapshotService.Truncate(slotUtc, Tick);
+            DateTime? cseBucket = await service.IsCseCaptureSlotAsync(cseSlot, ct) ? cseSlot : null;
+
+            if (hourlyBucket is null && cseBucket is null) return;
+
+            var written = await service.CaptureAsync(hourlyBucket, cseBucket, ct);
+            _logger.LogInformation(
+                "Portfolio snapshot cycle complete (hourly: {Hourly}, CSE: {Cse}) — wrote {Count} row(s).",
+                hourlyBucket.HasValue, cseBucket.HasValue, written);
         }
         catch (OperationCanceledException)
         {

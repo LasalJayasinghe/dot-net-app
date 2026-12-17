@@ -24,7 +24,7 @@ namespace dotnetApp.Controllers.Api;
 ///   POST   /api/portfolios/{id}/cash             — Deposit / withdraw / set the cash balance
 ///   GET    /api/portfolios/{id}/transactions     — The portfolio's ledger, newest first
 ///   GET    /api/portfolios/net-worth             — Aggregated net worth across all portfolios in display currency
-///   GET    /api/portfolios/history               — Hourly value-over-time series (net worth, or one portfolio)
+///   GET    /api/portfolios/history               — Value-over-time series (net worth, or one portfolio)
 ///   GET    /api/portfolios/{id}/insights         — Signals per holding + upcoming dividends (stocks)
 ///   POST   /api/portfolios/{id}/sync-file        — Sync portfolio holdings from a broker PDF/Excel file
 /// </summary>
@@ -97,7 +97,8 @@ public class PortfolioApiController : ControllerBase
     // ─────────────────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Portfolio value over time, from the hourly snapshots written by PortfolioSnapshotJob.
+    /// Portfolio value over time, from the snapshots written by PortfolioSnapshotJob (hourly; Stocks
+    /// portfolios every 15 minutes during the CSE session, and 1D is their latest session).
     /// </summary>
     /// <param name="range">1D, 1W, 1M (default), 3M, 1Y or ALL. 3M and longer are down-sampled to daily points.</param>
     /// <param name="portfolioId">Omit for aggregated net worth; supply an id for a single portfolio.</param>

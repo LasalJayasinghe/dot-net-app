@@ -2,7 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 
 /// <summary>
-/// An hourly point-in-time valuation, written by <c>PortfolioSnapshotJob</c>, that powers
+/// A point-in-time valuation, written by <c>PortfolioSnapshotJob</c>, that powers
 /// the "portfolio value over time" graph.
 ///
 /// Two flavours of row are written per capture:
@@ -24,7 +24,10 @@ public class PortfolioSnapshot
     /// <summary>Null for the aggregated net-worth row.</summary>
     public int? PortfolioId { get; set; }
 
-    /// <summary>UTC, truncated to the top of the hour — this is the graph's x-axis.</summary>
+    /// <summary>
+    /// UTC bucket — this is the graph's x-axis. Top of the hour for net worth and non-stock portfolios;
+    /// a quarter-hour inside the CSE session for Stocks portfolios (earlier Stocks rows are hourly).
+    /// </summary>
     public DateTime CapturedAt { get; set; }
 
     [Column(TypeName = "decimal(28,8)")]

@@ -183,7 +183,7 @@ public class AssetClassAllocationDto
 
 public class PortfolioHistoryPointDto
 {
-    public DateTime CapturedAt { get; set; }          // UTC, top of the hour
+    public DateTime CapturedAt { get; set; }          // UTC: top of the hour, or a quarter-hour for Stocks portfolios
     public decimal ValueLkr { get; set; }
     public decimal ValueUsdt { get; set; }
     public decimal ProfitLossLkr { get; set; }
@@ -194,7 +194,12 @@ public class PortfolioHistoryDto
 {
     public string Range { get; set; } = "1M";         // 1D, 1W, 1M, 3M, 1Y, ALL
     public int? PortfolioId { get; set; }             // null = aggregated net worth
-    public string Interval { get; set; } = "hour";    // "hour" or "day" (down-sampled)
+    public string Interval { get; set; } = "hour";    // "hour", "15min" (Stocks portfolios) or "day" (down-sampled)
+    /// <summary>
+    /// True for a Stocks (CSE) portfolio: points are captured only while the CSE is open
+    /// (09:30–14:30 Colombo, weekdays), so consecutive points can be a night or a weekend apart.
+    /// </summary>
+    public bool MarketHours { get; set; }
     public decimal StartValueLkr { get; set; }
     public decimal EndValueLkr { get; set; }
     public decimal ChangeLkr { get; set; }
