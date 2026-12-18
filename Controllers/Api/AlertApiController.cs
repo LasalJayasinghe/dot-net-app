@@ -60,10 +60,11 @@ public class AlertApiController : ControllerBase
     [HttpGet]
     public async Task<IActionResult> GetAll([FromQuery] string? symbol = null)
     {
-        var user = await _userManager.GetUserAsync(User);
-        if (user == null) return Unauthorized();
+        // From the token's claims: no database read just to learn the caller's id.
+        var userId = _userManager.GetUserId(User);
+        if (userId == null) return Unauthorized();
 
-        var query = _dbContext.Alerts.AsNoTracking().Where(a => a.CreatedBy == user.Id);
+        var query = _dbContext.Alerts.AsNoTracking().Where(a => a.CreatedBy == userId);
         if (!string.IsNullOrWhiteSpace(symbol))
         {
             var normalized = MarketPriceResolver.Normalize(symbol);
@@ -84,8 +85,9 @@ public class AlertApiController : ControllerBase
     public async Task<IActionResult> Create(AlertCreateViewModel vm)
     {
 
-        var user = await _userManager.GetUserAsync(User);
-        if (user == null) return Unauthorized();
+        // From the token's claims: no database read just to learn the caller's id.
+        var userId = _userManager.GetUserId(User);
+        if (userId == null) return Unauthorized();
 
         if (string.IsNullOrWhiteSpace(vm.Symbol))
             return BadRequest(new { message = "Symbol is required." });
@@ -104,7 +106,7 @@ public class AlertApiController : ControllerBase
             IsAbove = vm.IsAbove,
             IsActive = vm.IsActive,
             FireOnce = vm.FireOnce,
-            CreatedBy = user.Id,
+            CreatedBy = userId,
             CreatedAt = DateTime.UtcNow
         };
 
@@ -122,11 +124,12 @@ public class AlertApiController : ControllerBase
     public async Task<IActionResult> Edit(int id, AlertEditViewModel vm)
     {
 
-        var user = await _userManager.GetUserAsync(User);
-        if (user == null) return Unauthorized();
+        // From the token's claims: no database read just to learn the caller's id.
+        var userId = _userManager.GetUserId(User);
+        if (userId == null) return Unauthorized();
 
         var alert = await _dbContext.Alerts
-            .FirstOrDefaultAsync(a => a.Id == id && a.CreatedBy == user.Id);
+            .FirstOrDefaultAsync(a => a.Id == id && a.CreatedBy == userId);
 
         if (alert == null)
             return NotFound();
@@ -147,11 +150,12 @@ public class AlertApiController : ControllerBase
     [HttpDelete("{id:int}")]
     public async Task<IActionResult> Delete(int id)
     {
-        var user = await _userManager.GetUserAsync(User);
-        if (user == null) return Unauthorized();
+        // From the token's claims: no database read just to learn the caller's id.
+        var userId = _userManager.GetUserId(User);
+        if (userId == null) return Unauthorized();
 
         var alert = await _dbContext.Alerts
-            .FirstOrDefaultAsync(a => a.Id == id && a.CreatedBy == user.Id);
+            .FirstOrDefaultAsync(a => a.Id == id && a.CreatedBy == userId);
 
         if (alert == null)
             return NotFound();
@@ -163,15 +167,39 @@ public class AlertApiController : ControllerBase
         return NoContent();
     }
 
+    /// <summary>
+    /// The notification bell: the caller's alerts that fired in the last 7 days, most recent first.
+    /// Uses LastTriggeredAt (set by AlertService when it notifies), so it needs no extra table.
+    /// </summary>
+    [HttpGet("recent-triggers")]
+    public async Task<IActionResult> GetRecentTriggers([FromQuery] int limit = 20)
+    {
+        var userId = _userManager.GetUserId(User);
+        if (userId == null) return Unauthorized();
+
+        limit = Math.Clamp(limit, 1, 50);
+        var since = DateTime.UtcNow.AddDays(-7);
+
+        var alerts = await _dbContext.Alerts
+            .AsNoTracking()
+            .Where(a => a.CreatedBy == userId && a.LastTriggeredAt != null && a.LastTriggeredAt >= since)
+            .OrderByDescending(a => a.LastTriggeredAt)
+            .Take(limit)
+            .ToListAsync();
+
+        return Ok(alerts.Select(a => ToDto(a)));
+    }
+
     [HttpGet("{id:int}")]
     public async Task<IActionResult> GetById(int id)
     {
-        var user = await _userManager.GetUserAsync(User);
-        if (user == null) return Unauthorized();
+        // From the token's claims: no database read just to learn the caller's id.
+        var userId = _userManager.GetUserId(User);
+        if (userId == null) return Unauthorized();
 
         var alert = await _dbContext.Alerts
             .AsNoTracking()
-            .FirstOrDefaultAsync(a => a.Id == id && a.CreatedBy == user.Id);
+            .FirstOrDefaultAsync(a => a.Id == id && a.CreatedBy == userId);
 
         if (alert == null)
             return NotFound();

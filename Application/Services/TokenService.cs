@@ -67,7 +67,7 @@ public class TokenService
             issuer: _config["Jwt:Issuer"],
             audience: _config["Jwt:Audience"],
             claims: claims,
-            expires: DateTime.UtcNow.AddMinutes(60),
+            expires: DateTime.UtcNow.AddMinutes(AccessTokenMinutes()),
             signingCredentials: creds
         );
 
@@ -77,5 +77,20 @@ public class TokenService
     public string GenerateRefreshToken()
     {
         return Convert.ToBase64String(RandomNumberGenerator.GetBytes(64));
+    }
+
+    /// <summary>
+    /// What is stored in the database for a refresh token: its SHA-256, never the token itself, so a
+    /// leaked users table cannot be replayed as live sessions. The token is 64 random bytes, so a plain
+    /// (unsalted) hash is enough - there is nothing to brute-force.
+    /// </summary>
+    public static string HashRefreshToken(string refreshToken) =>
+        Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(refreshToken)));
+
+    /// <summary>Jwt:DurationInMinutes (documented in .env.example), clamped to 5 min – 24 h; 60 when unset.</summary>
+    private int AccessTokenMinutes()
+    {
+        var configured = _config.GetValue<int?>("Jwt:DurationInMinutes") ?? 60;
+        return Math.Clamp(configured, 5, 24 * 60);
     }
 }

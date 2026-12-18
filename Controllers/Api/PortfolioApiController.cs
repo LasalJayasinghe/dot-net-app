@@ -315,6 +315,9 @@ public class PortfolioApiController : ControllerBase
     // ─────────────────────────────────────────────────────────────────────────
 
     [HttpPost("{id:int}/sync-file")]
+    // Rejects oversized uploads before the body is buffered (the 5 MB check below runs after it is read).
+    [RequestSizeLimit(6 * 1024 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 6 * 1024 * 1024)]
     public async Task<IActionResult> SyncFile(int id, IFormFile file)
     {
         var userId = _userManager.GetUserId(User);

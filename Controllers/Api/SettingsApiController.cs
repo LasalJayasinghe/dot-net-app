@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -14,7 +15,14 @@ public class SettingsApiController : ControllerBase
 {
     private readonly AppDbContext _db;
     private readonly BinanceP2pService _p2pService;
-    public static readonly Dictionary<string, UserSettingsDto> Store = new();
+
+    // Per-user preferences, in memory (reset on restart). Concurrent: requests from different users
+    // write at the same time, which can corrupt a plain Dictionary.
+    public static readonly ConcurrentDictionary<string, UserSettingsDto> Store = new();
+
+    /// <summary>The manual P2P sync calls Binance; one call per this interval is plenty for a daily rate.</summary>
+    private static readonly TimeSpan SyncCooldown = TimeSpan.FromMinutes(1);
+    private static long _lastSyncTicks;
 
     public SettingsApiController(AppDbContext db, BinanceP2pService p2pService)
     {
@@ -29,16 +37,12 @@ public class SettingsApiController : ControllerBase
         if (string.IsNullOrWhiteSpace(userId))
             return Unauthorized(new { message = "Invalid token - user id missing" });
 
-        if (!Store.TryGetValue(userId, out var settings))
+        var settings = Store.GetOrAdd(userId, _ => new UserSettingsDto
         {
-            settings = new UserSettingsDto
-            {
-                EmailNotifications = true,
-                PriceAlerts = true,
-                TwoFactorAuthentication = false,
-            };
-            Store[userId] = settings;
-        }
+            EmailNotifications = true,
+            PriceAlerts = true,
+            TwoFactorAuthentication = false,
+        });
 
         var usdtToLkr = await _db.CurrencyExchangeRates.FirstOrDefaultAsync(r => r.FromCurrency == "USDT" && r.ToCurrency == "LKR");
         var lkrToUsdt = await _db.CurrencyExchangeRates.FirstOrDefaultAsync(r => r.FromCurrency == "LKR" && r.ToCurrency == "USDT");
@@ -62,6 +66,25 @@ public class SettingsApiController : ControllerBase
     [HttpPost("sync-exchange-rate")]
     public async Task<IActionResult> SyncExchangeRate()
     {
+        // Shared rate, shared cooldown: repeated clicks (from any user) return the stored rate instead
+        // of calling Binance again.
+        var last = new DateTime(Interlocked.Read(ref _lastSyncTicks), DateTimeKind.Utc);
+        if (DateTime.UtcNow - last < SyncCooldown)
+        {
+            var stored = await _db.CurrencyExchangeRates.AsNoTracking()
+                .FirstOrDefaultAsync(r => r.FromCurrency == "USDT" && r.ToCurrency == "LKR");
+            var storedBack = await _db.CurrencyExchangeRates.AsNoTracking()
+                .FirstOrDefaultAsync(r => r.FromCurrency == "LKR" && r.ToCurrency == "USDT");
+            return Ok(new
+            {
+                message = "The rate was synced moments ago.",
+                usdtToLkrRate = stored?.Rate ?? 0m,
+                lkrToUsdtRate = storedBack?.Rate ?? 0m,
+                lastUpdated = stored?.LastUpdated ?? last
+            });
+        }
+        Interlocked.Exchange(ref _lastSyncTicks, DateTime.UtcNow.Ticks);
+
         var (usdtToLkr, lkrToUsdt) = await _p2pService.FetchAndUpdateUsdtLkrRateAsync();
         return Ok(new
         {
@@ -79,19 +102,35 @@ public class SettingsApiController : ControllerBase
         if (string.IsNullOrWhiteSpace(userId))
             return Unauthorized(new { message = "Invalid token - user id missing" });
 
+        var usdtToLkr = await _db.CurrencyExchangeRates.FirstOrDefaultAsync(r => r.FromCurrency == "USDT" && r.ToCurrency == "LKR");
+        var lkrToUsdt = await _db.CurrencyExchangeRates.FirstOrDefaultAsync(r => r.FromCurrency == "LKR" && r.ToCurrency == "USDT");
+
         var normalized = new UserSettingsDto
         {
             EmailNotifications = input.EmailNotifications,
             PriceAlerts = input.PriceAlerts,
             TwoFactorAuthentication = input.TwoFactorAuthentication,
-            UsdtToLkrRate = input.UsdtToLkrRate,
-            LkrToUsdtRate = input.LkrToUsdtRate
+            UsdtToLkrRate = usdtToLkr?.Rate ?? 0m,
+            LkrToUsdtRate = lkrToUsdt?.Rate ?? 0m
         };
 
+        // The USDT/LKR rate is one row shared by every user's valuations, so only an admin may set it.
+        // Anyone else saves their preferences and gets the current rate back unchanged.
+        var rateChanged = input.UsdtToLkrRate != normalized.UsdtToLkrRate || input.LkrToUsdtRate != normalized.LkrToUsdtRate;
+        if (!rateChanged || !User.IsInRole("Admin"))
+        {
+            Store[userId] = normalized;
+            return Ok(normalized);
+        }
+
+        if (input.UsdtToLkrRate <= 0 || input.LkrToUsdtRate <= 0)
+            return BadRequest(new { message = "Exchange rates must be greater than 0." });
+
+        normalized.UsdtToLkrRate = input.UsdtToLkrRate;
+        normalized.LkrToUsdtRate = input.LkrToUsdtRate;
         Store[userId] = normalized;
 
         // Update DB
-        var usdtToLkr = await _db.CurrencyExchangeRates.FirstOrDefaultAsync(r => r.FromCurrency == "USDT" && r.ToCurrency == "LKR");
         if (usdtToLkr == null) {
             _db.CurrencyExchangeRates.Add(new CurrencyExchangeRate { FromCurrency = "USDT", ToCurrency = "LKR", Rate = input.UsdtToLkrRate, LastUpdated = DateTime.UtcNow });
         } else {
@@ -99,7 +138,6 @@ public class SettingsApiController : ControllerBase
             usdtToLkr.LastUpdated = DateTime.UtcNow;
         }
 
-        var lkrToUsdt = await _db.CurrencyExchangeRates.FirstOrDefaultAsync(r => r.FromCurrency == "LKR" && r.ToCurrency == "USDT");
         if (lkrToUsdt == null) {
             _db.CurrencyExchangeRates.Add(new CurrencyExchangeRate { FromCurrency = "LKR", ToCurrency = "USDT", Rate = input.LkrToUsdtRate, LastUpdated = DateTime.UtcNow });
         } else {

@@ -36,11 +36,11 @@ public class PortfolioSnapshotService
     /// <summary>How often Stocks (CSE) portfolios are captured while the market is open.</summary>
     public static readonly TimeSpan CseInterval = TimeSpan.FromMinutes(15);
 
-    // CSE trades 09:30–14:30 Colombo time. Stocks portfolios are captured on each quarter-hour in that
-    // window, plus one closing capture a quarter-hour after the bell so each session ends on its close.
-    private static readonly TimeSpan CseOpen           = new(9, 30, 0);
-    private static readonly TimeSpan CseClose          = new(14, 30, 0);
-    private static readonly TimeSpan CseClosingCapture = new(14, 45, 0);
+    // Stocks portfolios are captured on each quarter-hour of the CSE session (CseSession, Colombo time),
+    // plus one closing capture a quarter-hour after the bell so each session ends on its close.
+    private static readonly TimeSpan CseOpen           = CseSession.Open.ToTimeSpan();
+    private static readonly TimeSpan CseClose          = CseSession.Close.ToTimeSpan();
+    private static readonly TimeSpan CseClosingCapture = CseClose + CseInterval;
 
     /// <summary>
     /// AlertJob refreshes the saved CSE status every 5 min while open and every 15 min while closed.
@@ -55,21 +55,35 @@ public class PortfolioSnapshotService
     /// </summary>
     public async Task<bool> IsCseCaptureSlotAsync(DateTime slotUtc, CancellationToken ct = default)
     {
-        var colombo = slotUtc + ColomboTime.Offset;
-        if (colombo.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) return false;
-
-        var time      = colombo.TimeOfDay;
-        var inSession = time >= CseOpen && time <= CseClose;
-        var closing   = time == CseClosingCapture;
-        if (!inSession && !closing) return false;
+        // Off-session slots (most of them) need no database read.
+        if (!IsCseCaptureWindow(slotUtc, out _)) return false;
 
         var status = await _db.MarketStatus.AsNoTracking().FirstOrDefaultAsync(ct);
+        return IsCseCaptureSlot(slotUtc, status, DateTime.UtcNow);
+    }
+
+    /// <summary>The decision behind <see cref="IsCseCaptureSlotAsync"/>, free of I/O so it can be unit-tested.</summary>
+    public static bool IsCseCaptureSlot(DateTime slotUtc, MarketStatus? status, DateTime nowUtc)
+    {
+        if (!IsCseCaptureWindow(slotUtc, out var inSession)) return false;
         if (status is null) return false;
 
         var updatedAt = DateTime.SpecifyKind(status.UpdatedAt, DateTimeKind.Utc);
-        if (DateTime.UtcNow - updatedAt > MarketStatusMaxAge) return false;
+        if (nowUtc - updatedAt > MarketStatusMaxAge) return false;
 
         return inSession ? status.IsOpen : status.IsTradingDay;
+    }
+
+    /// <summary>A weekday quarter-hour inside the session (<paramref name="inSession"/>) or the closing capture.</summary>
+    private static bool IsCseCaptureWindow(DateTime slotUtc, out bool inSession)
+    {
+        inSession = false;
+        var colombo = slotUtc + ColomboTime.Offset;
+        if (colombo.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) return false;
+
+        var time = colombo.TimeOfDay;
+        inSession = time >= CseOpen && time <= CseClose;
+        return inSession || time == CseClosingCapture;
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -125,6 +139,14 @@ public class PortfolioSnapshotService
 
         var usdtToLkr = netWorth.UsdtToLkrRate;
 
+        // One query for every row this cycle may overwrite, instead of one lookup per portfolio.
+        var buckets = new List<DateTime>(2);
+        if (hourlyBucket.HasValue) buckets.Add(hourlyBucket.Value);
+        if (cseBucket.HasValue && cseBucket != hourlyBucket) buckets.Add(cseBucket.Value);
+        var existingRows = await _db.PortfolioSnapshots
+            .Where(s => s.UserId == userId && buckets.Contains(s.CapturedAt))
+            .ToListAsync(ct);
+
         var written = 0;
         var skipped = 0;
 
@@ -149,7 +171,7 @@ public class PortfolioSnapshotService
             var toLkr  = p.RateToLkr;
             var toUsdt = p.RateToUsdt;
 
-            await UpsertAsync(new PortfolioSnapshot
+            Upsert(existingRows, new PortfolioSnapshot
             {
                 UserId             = userId,
                 PortfolioId        = p.Id,
@@ -160,7 +182,7 @@ public class PortfolioSnapshotService
                 TotalProfitLossUsdt = p.TotalProfitLoss * toUsdt,
                 UsdtToLkrRate      = usdtToLkr,
                 HoldingCount       = p.HoldingCount
-            }, ct);
+            });
             written++;
         }
 
@@ -170,7 +192,7 @@ public class PortfolioSnapshotService
         // total would look like a sudden drop in net worth rather than a missing feed.
         if (hourlyBucket.HasValue && skipped == 0)
         {
-            await UpsertAsync(new PortfolioSnapshot
+            Upsert(existingRows, new PortfolioSnapshot
             {
                 UserId              = userId,
                 PortfolioId         = null,
@@ -181,7 +203,7 @@ public class PortfolioSnapshotService
                 TotalProfitLossUsdt = netWorth.TotalProfitLossUsdt,
                 UsdtToLkrRate       = usdtToLkr,
                 HoldingCount        = netWorth.Portfolios.Sum(p => p.HoldingCount)
-            }, ct);
+            });
             written++;
         }
         else if (hourlyBucket.HasValue)
@@ -265,12 +287,18 @@ public class PortfolioSnapshotService
         var start = points.Count > 0 ? points[0].ValueLkr : 0m;
         var end   = points.Count > 0 ? points[^1].ValueLkr : 0m;
 
+        decimal? benchmarkChange = null;
+        if (marketHours && daily && points.Count >= 2 && start > 0)
+            benchmarkChange = await AttachAspiBenchmarkAsync(points, start, ct);
+
         return new PortfolioHistoryDto
         {
             Range          = normalized,
             PortfolioId    = portfolioId,
             Interval       = daily ? "day" : marketHours ? "15min" : "hour",
             MarketHours    = marketHours,
+            Benchmark      = benchmarkChange.HasValue ? "ASPI" : null,
+            BenchmarkChangePercent = benchmarkChange,
             StartValueLkr  = start,
             EndValueLkr    = end,
             ChangeLkr      = Math.Round(end - start, 4),
@@ -283,18 +311,56 @@ public class PortfolioSnapshotService
     // Private helpers
     // ─────────────────────────────────────────────────────────────────────────
 
-    private async Task UpsertAsync(PortfolioSnapshot snapshot, CancellationToken ct)
+    /// <summary>
+    /// Fills <see cref="PortfolioHistoryPointDto.BenchmarkLkr"/>: the start value scaled by the ASPI's move,
+    /// using each point's latest ASPI close on or before that day (stored by CseHistoryJob). Returns the
+    /// ASPI's % change over the range, or null (and leaves the points untouched) if there is no ASPI history.
+    /// </summary>
+    private async Task<decimal?> AttachAspiBenchmarkAsync(
+        List<PortfolioHistoryPointDto> points, decimal startValue, CancellationToken ct)
     {
-        var sameBucket = _db.PortfolioSnapshots
-            .Where(s => s.UserId == snapshot.UserId && s.CapturedAt == snapshot.CapturedAt);
+        // UTC date: a session's snapshots fall on the same UTC day, and older hourly rows taken overnight
+        // (e.g. 23:00 UTC) still show that day's close.
+        var first = DateOnly.FromDateTime(points[0].CapturedAt);
+        var last  = DateOnly.FromDateTime(points[^1].CapturedAt);
 
-        // Match the aggregate row explicitly on IS NULL rather than against a null
-        // parameter, which SQL would never match.
-        sameBucket = snapshot.PortfolioId.HasValue
-            ? sameBucket.Where(s => s.PortfolioId == snapshot.PortfolioId.Value)
-            : sameBucket.Where(s => s.PortfolioId == null);
+        var closes = await _db.CseIndexDaily
+            .AsNoTracking()
+            .Where(i => i.IndexCode == "ASPI" && i.TradeDate >= first.AddDays(-10) && i.TradeDate <= last)
+            .OrderBy(i => i.TradeDate)
+            .Select(i => new { i.TradeDate, i.Close })
+            .ToListAsync(ct);
+        if (closes.Count == 0) return null;
 
-        var existing = await sameBucket.FirstOrDefaultAsync(ct);
+        decimal? AsOf(DateOnly day)
+        {
+            decimal? found = null;
+            foreach (var c in closes)
+            {
+                if (c.TradeDate > day) break;
+                found = c.Close;
+            }
+            return found;
+        }
+
+        var baseClose = AsOf(first);
+        if (baseClose is not > 0) return null;
+
+        foreach (var p in points)
+        {
+            var close = AsOf(DateOnly.FromDateTime(p.CapturedAt));
+            p.BenchmarkLkr = close.HasValue ? Math.Round(startValue * close.Value / baseClose.Value, 4) : null;
+        }
+
+        var lastClose = AsOf(last) ?? baseClose.Value;
+        return Math.Round((lastClose - baseClose.Value) / baseClose.Value * 100, 2);
+    }
+
+    /// <summary>Updates the matching row from <paramref name="existingRows"/> (tracked), or adds a new one.</summary>
+    private void Upsert(List<PortfolioSnapshot> existingRows, PortfolioSnapshot snapshot)
+    {
+        var existing = existingRows.FirstOrDefault(s =>
+            s.PortfolioId == snapshot.PortfolioId && s.CapturedAt == snapshot.CapturedAt);
 
         if (existing == null)
         {

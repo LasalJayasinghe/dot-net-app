@@ -22,3 +22,6 @@ publish/
 deploy/
 
 PaperTrading/
+
+# Unit tests are not part of the image (the API project also excludes them from its build).
+dotnetApp.Tests/

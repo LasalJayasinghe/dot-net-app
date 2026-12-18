@@ -1,23 +1,10 @@
-using dotnetApp.Application.Trading.Engine;
-using dotnetApp;
-using Serilog;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.AspNetCore.Identity;
 using dotnetApp.Infrastructure.Data;
 using dotnetApp.Infrastructure.Data.Seeders;
-using dotnetApp.Infrastructure.Repositories;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.IdentityModel.Tokens;
-using System.Text;
-using System.Linq;
-using System.Security.Claims;
-using System.Threading.RateLimiting;
-using dotnetApp.Application.Interface;
-using dotnetApp.Application.Services;
-using dotnetApp.Application.Services.NewsProviders;
-using dotnetApp.Jobs;
+using dotnetApp.Infrastructure.Startup;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.EntityFrameworkCore;
+using Serilog;
 
 Log.Logger = new LoggerConfiguration()
     .MinimumLevel.Information()
@@ -46,312 +33,37 @@ DotNetEnv.Env.Load(options: new DotNetEnv.LoadOptions(
     onlyExactPath: false));
 
 var builder = WebApplication.CreateBuilder(args);
+var config = builder.Configuration;
 
 // Required for ExcelDataReader
 System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
 
-// ServerVersion.AutoDetect opens a connection, so it fails when MySQL is not running. Detect once at
-// startup: in Development, fall back to the version the deploy stack runs (mysql:8.4 in
-// deploy/docker-compose.yml) and skip the database start-up work below, so the API can run without a
-// database. Every other environment still fails fast, as before.
-var dbConnectionString = builder.Configuration.GetConnectionString("DefaultConnection");
-var databaseAvailable = true;
-ServerVersion dbServerVersion;
-try
-{
-    dbServerVersion = ServerVersion.AutoDetect(dbConnectionString);
-}
-catch (Exception ex) when (builder.Environment.IsDevelopment())
-{
-    databaseAvailable = false;
-    dbServerVersion = new MySqlServerVersion(new Version(8, 4, 0));
-    Log.Warning("MySQL is not reachable ({Error}). Starting without a database: migrations and role seeding are skipped, and database-backed routes will fail.", ex.Message);
-}
+// ── Services (grouped in Infrastructure/Startup/ServiceCollectionExtensions.cs) ─────────────────
+var databaseAvailable = builder.Services.AddDatabase(config, builder.Environment);
 
-builder.Services.AddDbContext<AppDbContext>(options =>
-{
-    options.UseMySql(dbConnectionString, dbServerVersion);
-});
-
-// Use Serilog instead of default logging
 builder.Host.UseSerilog();
-
-// Memory Cache
 builder.Services.AddMemoryCache();
-
-// Add services to the container.
 builder.Services.AddControllers();
-
 // SignalR — required for real-time Crypto Dashboard push
 builder.Services.AddSignalR();
-builder.Services.AddHttpClient<StockService>(client =>
-{
-    // cse.lk occasionally hangs; the default 100s timeout would stall AlertJob's polling loop.
-    client.Timeout = TimeSpan.FromSeconds(15);
-
-    client.DefaultRequestHeaders.TryAddWithoutValidation(
-        "Accept", "application/json, text/plain, */*");
-
-    client.DefaultRequestHeaders.TryAddWithoutValidation(
-        "User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
-
-    client.DefaultRequestHeaders.TryAddWithoutValidation(
-        "Origin", "https://www.cse.lk");
-});
-
-// Permanent CSE daily price history (CseHistoryJob): same cse.lk headers, longer timeout for chart pulls.
-builder.Services.AddSingleton<CseHistoryStatus>();
-builder.Services.AddHttpClient<CseHistoryService>(client =>
-{
-    client.Timeout = TimeSpan.FromSeconds(30);
-    client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
-    client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
-    client.DefaultRequestHeaders.TryAddWithoutValidation("Origin", "https://www.cse.lk");
-    client.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://www.cse.lk/");
-});
-
-builder.Services.AddScoped<StockRepository>();
-builder.Services.AddScoped<AlertRepository>();
-builder.Services.AddScoped<ProfileRepository>();
-// builder.Services.AddScoped<AppDbContext>();
-builder.Services.AddScoped<dotnetApp.Application.Services.MarketPriceResolver>();
-builder.Services.AddScoped<AlertService>();
-builder.Services.AddScoped<TokenService>();
-builder.Services.AddScoped<IPortfolioFileSyncService, PortfolioFileSyncService>();
-
-builder.Services.AddHttpClient<TelegramService>();
-builder.Services.AddHttpClient<IPushNotificationService, PushNotificationService>();
-builder.Services.AddHttpClient<IBrevoEmailService, BrevoEmailService>();
-
-builder.Services.AddSingleton<BinanceService>();
-
-// Paper-trading engine: every ITradingStrategy below runs as its own bot ($1,000 paper account each,
-// Binance fee on both sides). State: PaperTrading/{id}.json. Config: PaperTrading__FeeRate, PaperTrading__InitialBalance.
-// The set below follows the 2-/6-year backtest research (Docs/trading-engine.md → "Retired strategies"):
-// the 12 bots that had no edge after fees are no longer registered; their classes stay for reference/backtests.
-builder.Services.AddSingleton<ITradingStrategy>(_ => new dotnetApp.Application.Trading.Strategies.TrendRotationStrategy(
-    dotnetApp.Application.Trading.Strategies.TrendRotationSettings.Balanced));
-builder.Services.AddSingleton<ITradingStrategy>(_ => new dotnetApp.Application.Trading.Strategies.TrendRotationStrategy(
-    dotnetApp.Application.Trading.Strategies.TrendRotationSettings.Calm));
-builder.Services.AddSingleton<ITradingStrategy, dotnetApp.Application.Trading.Strategies.EmaTrendCrossStrategy>();
-builder.Services.AddSingleton<ITradingStrategy, dotnetApp.Application.Trading.Strategies.DcaStrategy>();
-builder.Services.AddSingleton<ITradingStrategy, dotnetApp.Application.Trading.Strategies.GridStrategy>();
-// Adaptive grid on the top-50 liquid USDT pairs (AG-1 rules; research: Docs/adaptive-grid.md). Runs beside the plain
-// BTC grid so the two can be compared on live prices. Its pairs are resolved from Binance at startup and daily.
-builder.Services.AddSingleton<ITradingStrategy>(_ => new dotnetApp.Application.Trading.Strategies.AdaptiveGridStrategy(
-    dotnetApp.Application.Trading.Strategies.AdaptiveGridSettings.Default));
-builder.Services.AddSingleton<TradingEngine>();
-// Read-only bot views for outside agents (Claude Code via MCP at /mcp, REST at /api/agent/bots). Off unless
-// Agent__ApiKey (≥ 32 chars) is set.
-builder.Services.AddSingleton<dotnetApp.Application.Trading.Agent.BotReportService>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<TradingEngine>());
-
-// Crypto Dashboard services
-builder.Services.AddScoped<ICryptoMarketService, CryptoMarketService>();
-builder.Services.AddScoped<IAiMarketSummaryService, AiMarketSummaryService>();
-builder.Services.AddScoped<dotnetApp.Application.Services.PortfolioService>();
-builder.Services.AddScoped<dotnetApp.Application.Services.PortfolioInsightsService>();
-
-// Hourly portfolio value snapshots (powers the portfolio-value-over-time graph)
-builder.Services.AddScoped<dotnetApp.Application.Services.PortfolioSnapshotService>();
-builder.Services.AddHostedService<PortfolioSnapshotJob>();
-
-// AI Chat Integration
-builder.Services.AddHttpClient<AiAgentService>(client =>
-{
-    var baseUrl = builder.Configuration["Ollama:BaseUrl"] ?? "http://localhost:11434";
-    client.BaseAddress = new Uri(baseUrl);
-    var timeoutSeconds = builder.Configuration.GetValue<int?>("Ollama:TimeoutSeconds") ?? 300;
-    client.Timeout = TimeSpan.FromSeconds(timeoutSeconds);
-});
-builder.Services.AddScoped<dotnetApp.Application.Services.Ai.IMcpTool, dotnetApp.Application.Services.Ai.Tools.GetNetWorthTool>();
-builder.Services.AddScoped<dotnetApp.Application.Services.Ai.IMcpTool, dotnetApp.Application.Services.Ai.Tools.GetStockDataTool>();
-builder.Services.AddScoped<dotnetApp.Application.Services.Ai.IMcpTool, dotnetApp.Application.Services.Ai.Tools.GetBinanceTickerTool>();
-builder.Services.AddScoped<dotnetApp.Application.Services.Ai.IMcpTool, dotnetApp.Application.Services.Ai.Tools.GetMarketStatusTool>();
-builder.Services.AddScoped<dotnetApp.Application.Services.Ai.IMcpTool, dotnetApp.Application.Services.Ai.Tools.GetTopGainersTool>();
-builder.Services.AddScoped<dotnetApp.Application.Services.Ai.IMcpTool, dotnetApp.Application.Services.Ai.Tools.GetTopLosersTool>();
-builder.Services.AddScoped<dotnetApp.Application.Services.Ai.IMcpTool, dotnetApp.Application.Services.Ai.Tools.GetProfileTool>();
-builder.Services.AddScoped<dotnetApp.Application.Services.Ai.IMcpTool, dotnetApp.Application.Services.Ai.Tools.GetPortfolioHoldingsTool>();
-builder.Services.AddScoped<dotnetApp.Application.Services.Ai.IMcpTool, dotnetApp.Application.Services.Ai.Tools.GetMarketNewsTool>();
-
-// News Ingestion Multi-Provider Pipeline
-builder.Services.AddHttpClient<WorldNewsApiProvider>();
-builder.Services.AddHttpClient<RssFeedNewsProvider>();
-builder.Services.AddTransient<INewsProvider, WorldNewsApiProvider>();
-builder.Services.AddTransient<INewsProvider, RssFeedNewsProvider>();
-builder.Services.AddScoped<NewsIngestionService>();
-builder.Services.AddHostedService<NewsIngestionJob>();
-
-// Async Background News Validation Pipeline (Ollama LLM)
-builder.Services.AddHttpClient<NewsValidationService>();
-builder.Services.AddScoped<NewsValidationService>();
-builder.Services.AddHostedService<NewsValidationJob>();
-
-// Binance P2P Rate Sync Service & Job
-builder.Services.AddHttpClient<BinanceP2pService>();
-builder.Services.AddHostedService<ExchangeRateJob>();
-
-// World markets (US, Asia, gold/silver/oil, VIX/DXY) for the dashboard — shared 5-minute cache.
-builder.Services.AddHttpClient<IGlobalMarketProvider, dotnetApp.Application.Services.MarketProviders.YahooFinanceMarketProvider>(client =>
-{
-    client.BaseAddress = new Uri("https://query1.finance.yahoo.com/");
-    client.Timeout = TimeSpan.FromSeconds(10);
-    client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json");
-    client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
-});
-builder.Services.AddSingleton<GlobalMarketStore>();
-builder.Services.AddScoped<GlobalMarketService>();
-// General FX (LKR / USDT / USD / EUR …) for net worth and Gold & Silver / Forex portfolios.
-builder.Services.AddScoped<dotnetApp.Application.Services.Assets.FxRateService>();
-builder.Services.AddScoped<dotnetApp.Application.Services.Assets.DashboardService>();
-builder.Services.AddHostedService<GlobalMarketsJob>();
-
-// CSE fundamentals (NAV, P/BV, trailing EPS, P/E, ROE…) read from interim-report PDFs on cdn.cse.lk.
-builder.Services.AddHttpClient<dotnetApp.Application.Services.Fundamentals.CseFundamentalsService>(client =>
-{
-    client.Timeout = TimeSpan.FromSeconds(120); // report PDFs run to ~1 MB
-    client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json, application/pdf, */*");
-    client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
-    client.DefaultRequestHeaders.TryAddWithoutValidation("Origin", "https://www.cse.lk");
-    client.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://www.cse.lk/");
-});
-builder.Services.AddHostedService<CseFundamentalsJob>();
-
-// Trading desk: intraday ASPI series (written by AlertJob) and the desk's aggregation service.
-builder.Services.AddSingleton<dotnetApp.Application.Services.Desk.MarketIntradayStore>();
-builder.Services.AddScoped<dotnetApp.Application.Services.Desk.DeskService>();
-
-// Named HttpClient for Binance REST API — no API keys needed for public endpoints
-builder.Services.AddHttpClient("binance", client =>
-{
-    client.BaseAddress = new Uri("https://api.binance.com");
-    client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json");
-    client.Timeout = TimeSpan.FromSeconds(10);
-});
-
-builder.Services.AddHostedService(sp => sp.GetRequiredService<BinanceService>());
-builder.Services.AddHostedService<AlertJob>();
-builder.Services.AddHostedService<CseDividendJob>();
-builder.Services.AddHostedService<CseHistoryJob>();
-
-builder.Services.Configure<TelegramSettings>(builder.Configuration.GetSection("Telegram"));
-builder.Services.Configure<PushSettings>(builder.Configuration.GetSection("Push"));
 
 builder.Services
-    .AddIdentity<ApplicationUser, IdentityRole>(options =>
-    {
-        // Lock an account after repeated wrong passwords, so it cannot be guessed indefinitely.
-        options.Lockout.AllowedForNewUsers = true;
-        options.Lockout.MaxFailedAccessAttempts = 5;
-        options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
-    })
-    .AddEntityFrameworkStores<AppDbContext>()
-    .AddDefaultTokenProviders();
+    .AddMarketData()
+    .AddPortfolios()
+    .AddNotifications(config)
+    .AddTradingEngine()
+    .AddAiAndNews(config)
+    .AddBackgroundJobs()
+    .AddIdentityAndJwt(config)
+    .AddApiRateLimiting();
 
-builder.Services.AddAuthorization(options =>
-{
-    options.AddPolicy("DashboardAccess", policy =>
-        policy.RequireClaim("permission", "dashboard.access"));
-
-    options.AddPolicy("AlertCreate", policy =>
-        policy.RequireClaim("permission", "alert.create"));
-
-    options.AddPolicy("AlertEdit", policy =>
-        policy.RequireClaim("permission", "alert.edit"));
-
-    options.AddPolicy("AlertView", policy =>
-        policy.RequireClaim("permission", "alert.view"));
-});
-
-// Cookie related authentication
-// builder.Services.ConfigureApplicationCookie(options =>
-// {
-//     options.LoginPath = "/Auth/Login";
-//     options.AccessDeniedPath = "/Home/AccessDenied";
-// });
-
-// The signing key is required. Falling back to a literal baked into the source would mean a
-// misconfigured environment silently signs and validates tokens with a publicly known key,
-// letting anyone forge a token for any user - so fail fast at startup instead.
-var jwtKey = builder.Configuration["Jwt:Key"];
-if (string.IsNullOrWhiteSpace(jwtKey))
-{
-    throw new InvalidOperationException(
-        "Jwt:Key is not configured. Set it via user-secrets (dotnet user-secrets set \"Jwt:Key\" \"<key>\") " +
-        "or the Jwt__Key environment variable.");
-}
-
-if (Encoding.UTF8.GetByteCount(jwtKey) < 32)
-{
-    throw new InvalidOperationException(
-        "Jwt:Key must be at least 32 bytes to sign HMAC-SHA256 tokens.");
-}
-
-builder.Services.AddAuthentication(options =>
-{
-    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-    options.DefaultScheme = JwtBearerDefaults.AuthenticationScheme;
-})
-.AddJwtBearer(options =>
-{
-    options.TokenValidationParameters = new TokenValidationParameters
-    {
-        ValidateIssuer = true,
-        ValidateAudience = true,
-        ValidateLifetime = true,
-        ValidateIssuerSigningKey = true,
-
-        ValidIssuer = builder.Configuration["Jwt:Issuer"],
-        ValidAudience = builder.Configuration["Jwt:Audience"],
-        IssuerSigningKey = new SymmetricSecurityKey(
-            Encoding.UTF8.GetBytes(jwtKey)
-        ),
-
-        ClockSkew = TimeSpan.Zero
-    };
-
-    options.Events = new JwtBearerEvents
-    {
-        OnChallenge = context =>
-        {
-            context.HandleResponse();
-            context.Response.StatusCode = 401;
-            context.Response.ContentType = "application/json";
-            return Task.CompletedTask;
-        }
-    };
-});
-
-// Every endpoint was previously unthrottled, so a single caller could hammer database-backed
-// routes (or the paid third-party ingestion routes) without limit. Partitioned per
-// authenticated user, falling back to remote IP for anonymous callers.
-builder.Services.AddRateLimiter(options =>
-{
-    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-
-    options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
-    {
-        var partitionKey =
-            context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-            ?? context.Connection.RemoteIpAddress?.ToString()
-            ?? "unknown";
-
-        return RateLimitPartition.GetFixedWindowLimiter(partitionKey, _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = 300,
-            Window = TimeSpan.FromMinutes(1),
-            QueueLimit = 0
-        });
-    });
-});
-
+// ── CORS ─────────────────────────────────────────────────────────────────────────────────────
 const string CorsPolicyName = "FrontendOrigins";
 
 // Reflecting any origin while also allowing credentials defeats the browser rule that forbids
 // "*" together with credentials: it lets any site on the internet make credentialed
 // cross-origin calls to this API. Origins are allowlisted from configuration instead.
-var allowedOrigins = (builder.Configuration
+var allowedOrigins = (config
         .GetSection("Cors:AllowedOrigins")
         .Get<string[]>() ?? Array.Empty<string>())
     .Where(origin => !string.IsNullOrWhiteSpace(origin))
@@ -373,7 +85,10 @@ builder.Services.AddCors(options =>
         policy.WithOrigins(allowedOrigins)
             .AllowAnyHeader()
             .AllowAnyMethod()
-            .AllowCredentials(); // required for SignalR cross-origin
+            .AllowCredentials() // required for SignalR cross-origin
+            // Lets browsers reuse a preflight for 10 minutes instead of sending an OPTIONS request
+            // before nearly every API call (the default cache is 5 seconds in Chromium).
+            .SetPreflightMaxAge(TimeSpan.FromMinutes(10));
     });
 });
 
@@ -382,7 +97,7 @@ builder.Services.AddCors(options =>
 // single IP. CF-Connecting-IP is set by Cloudflare's edge and overwrites anything the client sends.
 // Only enable this when the API has no published port - if it were reachable directly, any caller
 // could send the header and pick their own rate-limit partition.
-var behindCloudflare = builder.Configuration.GetValue<bool>("ReverseProxy:Cloudflare");
+var behindCloudflare = config.GetValue<bool>("ReverseProxy:Cloudflare");
 if (behindCloudflare)
 {
     builder.Services.Configure<ForwardedHeadersOptions>(options =>
@@ -396,13 +111,6 @@ if (behindCloudflare)
     });
 }
 
-var cs = builder.Configuration.GetConnectionString("DefaultConnection");
-if (cs != null)
-{
-    builder.Services.AddHealthChecks()
-        .AddMySql(cs);
-}
-
 var app = builder.Build();
 
 
@@ -413,7 +121,22 @@ if (behindCloudflare)
     app.UseForwardedHeaders();
 }
 
-if (!app.Environment.IsDevelopment())
+// The API only ever returns JSON (and the SignalR / MCP streams), so browsers are told never to sniff,
+// frame or render its responses as a page, and not to leak the URL onward.
+var isDevelopment = app.Environment.IsDevelopment();
+app.Use(async (context, next) =>
+{
+    var headers = context.Response.Headers;
+    headers["X-Content-Type-Options"] = "nosniff";
+    headers["X-Frame-Options"] = "DENY";
+    headers["Referrer-Policy"] = "no-referrer";
+    // Skipped in Development, where the developer exception page needs its inline styles and scripts.
+    if (!isDevelopment)
+        headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'";
+    await next();
+});
+
+if (!isDevelopment)
 {
     app.UseExceptionHandler("/error");
     app.UseHsts();
@@ -445,7 +168,7 @@ if (databaseAvailable)
         // background jobs). Deploys therefore migrate themselves. Off in Development so a local run never
         // alters a database you didn't ask it to; force either way with Database:AutoMigrate.
         // A failed migration stops startup on purpose: running on a half-migrated schema is worse.
-        if (app.Configuration.GetValue("Database:AutoMigrate", !app.Environment.IsDevelopment()))
+        if (app.Configuration.GetValue("Database:AutoMigrate", !isDevelopment))
         {
             var startupLogger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Migrations");
             var pending = (await db.Database.GetPendingMigrationsAsync()).ToList();

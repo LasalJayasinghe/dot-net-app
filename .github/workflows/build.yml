@@ -36,3 +36,7 @@ jobs:
       # Same command the Dockerfile runs, so this catches what would break a deploy.
       - name: Publish
         run: dotnet publish dotnetApp.csproj -c Release --no-restore -o "$RUNNER_TEMP/publish"
+
+      # Unit tests (fees, the CSE snapshot schedule, refresh-token format). No database needed.
+      - name: Test
+        run: dotnet test dotnetApp.Tests/dotnetApp.Tests.csproj -c Release --logger "console;verbosity=normal"

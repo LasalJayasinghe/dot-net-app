@@ -541,9 +541,18 @@ public class StockService
         }
     }
 
+    /// <summary>
+    /// Every symbol's intraday row. Read on each page load (search box, dashboard) by every user, while
+    /// AlertJob refreshes the rows at most every few minutes, so a short shared cache saves a full-table
+    /// read per request without serving noticeably stale prices.
+    /// </summary>
     public async Task<List<StockIntraDay>?> GetIntradayDataAsync()
     {
-        return await _stockRepository.GetIntraDayValues();
+        return await _cache.GetOrCreateAsync("stocks:intraday", async entry =>
+        {
+            entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30);
+            return await _stockRepository.GetIntraDayValues();
+        });
     }
 
     public async Task<MarketStatus?> GetSavedMarketStatusAsync()

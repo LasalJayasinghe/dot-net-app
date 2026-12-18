@@ -5,12 +5,19 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UserSecretsId>a53653d7-a5ca-4f01-a7ee-cfa9a774aa0d</UserSecretsId>
   </PropertyGroup>
+  <!-- The test project lives inside this folder; keep its sources out of the API build. -->
+  <ItemGroup>
+    <Compile Remove="dotnetApp.Tests/**" />
+    <Content Remove="dotnetApp.Tests/**" />
+    <None Remove="dotnetApp.Tests/**" />
+    <EmbeddedResource Remove="dotnetApp.Tests/**" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="AspNetCore.HealthChecks.MySql" Version="9.0.0" />
     <PackageReference Include="DotNetEnv" Version="3.2.0" />
     <PackageReference Include="ExcelDataReader" Version="3.9.0" />
     <PackageReference Include="Google.Apis.Auth" Version="1.75.0" />
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="9.0.0-preview.*" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="9.0.0" />
     <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="9.0.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="9.0.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="9.0.0" />

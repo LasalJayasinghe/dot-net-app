@@ -57,6 +57,9 @@ public class StockRepository
 
         entity.IsTradingDay = isTradingDay;
         entity.IsOpen = data.IsOpen;
+        // Rows saved before the hours were corrected carry a 15:30 close; rewrite them on each update.
+        entity.OpenTime = dotnetApp.Domain.Common.CseSession.Open;
+        entity.CloseTime = dotnetApp.Domain.Common.CseSession.Close;
         entity.UpdatedAt = DateTime.UtcNow;
 
         await _db.SaveChangesAsync();

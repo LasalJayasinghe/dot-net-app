@@ -20,6 +20,14 @@ public class NewsApiController : ControllerBase
     private readonly NewsIngestionService _newsIngestionService;
     private readonly ILogger<NewsApiController> _logger;
 
+    /// <summary>
+    /// Manual sync calls paid news providers (WorldNewsApi quota) and NewsIngestionJob already runs on a
+    /// schedule, so any user's click starts at most one ingestion per this interval; one at a time.
+    /// </summary>
+    private static readonly TimeSpan ManualSyncCooldown = TimeSpan.FromMinutes(5);
+    private static readonly SemaphoreSlim SyncGate = new(1, 1);
+    private static DateTime _lastManualSync = DateTime.MinValue;
+
     public NewsApiController(
         AppDbContext dbContext,
         NewsIngestionService newsIngestionService,
@@ -179,9 +187,17 @@ public class NewsApiController : ControllerBase
     [HttpPost("sync")]
     public async Task<IActionResult> SyncNews()
     {
+        // Another sync in progress, or one finished moments ago: report that instead of calling the providers again.
+        if (!await SyncGate.WaitAsync(0))
+            return Ok(new { message = "A news sync is already running.", count = 0 });
+
         try
         {
+            if (DateTime.UtcNow - _lastManualSync < ManualSyncCooldown)
+                return Ok(new { message = "News was synced a few minutes ago — it is up to date.", count = 0 });
+
             var count = await _newsIngestionService.IngestLatestNewsAsync();
+            _lastManualSync = DateTime.UtcNow;
             return Ok(new { message = $"Ingestion complete. Added {count} new validated articles.", count });
         }
         catch (Exception ex)
@@ -190,6 +206,10 @@ public class NewsApiController : ControllerBase
             // logged server-side and never returned to the caller.
             _logger.LogError(ex, "News ingestion failed.");
             return StatusCode(500, new { error = "News ingestion failed. See server logs for details." });
+        }
+        finally
+        {
+            SyncGate.Release();
         }
     }
 }

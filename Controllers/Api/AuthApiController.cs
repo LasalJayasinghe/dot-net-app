@@ -1,7 +1,9 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using System.Security.Claims;
 using Google.Apis.Auth;
 
@@ -13,14 +15,27 @@ namespace dotnetApp.Controllers.Api;
 
 [ApiController]
 [Route("api/auth")]
+[EnableRateLimiting(RateLimitPolicies.Auth)]
 public class AuthController : ControllerBase
 {
+    /// <summary>Wrong codes allowed per email and purpose before every open code for it is cancelled.</summary>
+    private const int MaxOtpAttempts = 5;
+
+    /// <summary>Minimum gap between two codes sent to the same address (stops using us to flood an inbox).</summary>
+    private static readonly TimeSpan OtpResendCooldown = TimeSpan.FromSeconds(60);
+
+    private static readonly TimeSpan RefreshTokenLifetime = TimeSpan.FromDays(7);
+
+    /// <summary>Length of a raw refresh token: base64 of 64 random bytes (TokenService.GenerateRefreshToken).</summary>
+    private const int RawRefreshTokenLength = 88;
+
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly TokenService _tokenService;
     private readonly ProfileRepository _profileRepository;
     private readonly AppDbContext _context;
     private readonly IBrevoEmailService _brevoEmailService;
     private readonly IConfiguration _configuration;
+    private readonly IMemoryCache _cache;
     private readonly ILogger<AuthController> _logger;
 
     public AuthController(
@@ -30,6 +45,7 @@ public class AuthController : ControllerBase
         AppDbContext context,
         IBrevoEmailService brevoEmailService,
         IConfiguration configuration,
+        IMemoryCache cache,
         ILogger<AuthController> logger)
     {
         _userManager = userManager;
@@ -38,7 +54,21 @@ public class AuthController : ControllerBase
         _context = context;
         _brevoEmailService = brevoEmailService;
         _configuration = configuration;
+        _cache = cache;
         _logger = logger;
+    }
+
+    /// <summary>
+    /// Creates a refresh token for the user and stores only its hash (see TokenService.HashRefreshToken).
+    /// The raw token goes back to the client once and is never kept server-side.
+    /// </summary>
+    private async Task<(string? Token, IdentityResult Result)> IssueRefreshTokenAsync(ApplicationUser user)
+    {
+        var refreshToken = _tokenService.GenerateRefreshToken();
+        user.RefreshToken = TokenService.HashRefreshToken(refreshToken);
+        user.RefreshTokenExpiry = DateTime.UtcNow.Add(RefreshTokenLifetime);
+        var result = await _userManager.UpdateAsync(user);
+        return (result.Succeeded ? refreshToken : null, result);
     }
 
 
@@ -74,7 +104,7 @@ public class AuthController : ControllerBase
             if (profile == null)
             {
                 _logger.LogWarning("Login failed for {Username} ({UserId}): no profile row", username, user.Id);
-                return Unauthorized("Profile not found for user");
+                return Unauthorized("Invalid credentials");
             }
 
             var passwordValid = await _userManager.CheckPasswordAsync(user, model.Password);
@@ -90,11 +120,7 @@ public class AuthController : ControllerBase
             await _userManager.ResetAccessFailedCountAsync(user);
 
             var token = await _tokenService.CreateTokenAsync(user);
-            var refreshToken = _tokenService.GenerateRefreshToken();
-
-            user.RefreshToken = refreshToken;
-            user.RefreshTokenExpiry = DateTime.UtcNow.AddDays(7);
-            var result = await _userManager.UpdateAsync(user);
+            var (refreshToken, result) = await IssueRefreshTokenAsync(user);
 
             if (!result.Succeeded)
             {
@@ -198,11 +224,12 @@ public class AuthController : ControllerBase
         }
 
         var token = await _tokenService.CreateTokenAsync(user);
-        var refreshToken = _tokenService.GenerateRefreshToken();
-
-        user.RefreshToken = refreshToken;
-        user.RefreshTokenExpiry = DateTime.UtcNow.AddDays(7);
-        await _userManager.UpdateAsync(user);
+        var (refreshToken, _) = await IssueRefreshTokenAsync(user);
+        if (refreshToken is null)
+        {
+            _logger.LogError("Google sign-in for {UserId}: refresh token update rejected", user.Id);
+            return StatusCode(StatusCodes.Status500InternalServerError, new { message = "Sign-in failed due to a server error." });
+        }
 
         return Ok(new
         {
@@ -219,7 +246,15 @@ public class AuthController : ControllerBase
         if (request == null || string.IsNullOrWhiteSpace(request.RefreshToken))
             return Unauthorized();
 
-        var token = await _userManager.Users.FirstOrDefaultAsync(u => u.RefreshToken == request.RefreshToken);
+        var hash = TokenService.HashRefreshToken(request.RefreshToken);
+        var token = await _userManager.Users.FirstOrDefaultAsync(u => u.RefreshToken == hash);
+
+        // Tokens issued before hashing was introduced were stored as-is. They rotate to a hashed one on
+        // their next use and all expire within 7 days, after which this fallback can be deleted.
+        // Only a raw-format token (88 chars) may match directly: a 44-char hash copied out of the
+        // database must never work as a token, or hashing them would protect nothing.
+        if (token == null && request.RefreshToken.Length == RawRefreshTokenLength)
+            token = await _userManager.Users.FirstOrDefaultAsync(u => u.RefreshToken == request.RefreshToken);
 
         if (token == null || token.RefreshTokenExpiry < DateTime.UtcNow)
             return Unauthorized();
@@ -229,12 +264,7 @@ public class AuthController : ControllerBase
             return Unauthorized();
 
         var newAccessToken = await _tokenService.CreateTokenAsync(user);
-        var newRefreshToken = _tokenService.GenerateRefreshToken();
-
-        user.RefreshToken = newRefreshToken;
-        user.RefreshTokenExpiry = DateTime.UtcNow.AddDays(7);
-
-        var updateResult = await _userManager.UpdateAsync(user);
+        var (newRefreshToken, updateResult) = await IssueRefreshTokenAsync(user);
         if (!updateResult.Succeeded)
             return BadRequest(updateResult.Errors);
 
@@ -289,6 +319,7 @@ public class AuthController : ControllerBase
     }
 
     [HttpPost("send-otp")]
+    [EnableRateLimiting(RateLimitPolicies.Otp)]
     public async Task<IActionResult> SendOtp([FromBody] SendOtpDto request)
     {
         if (request == null || string.IsNullOrWhiteSpace(request.Email))
@@ -297,22 +328,33 @@ public class AuthController : ControllerBase
         var email = request.Email.Trim().ToLower();
         var purpose = request.Purpose ?? "SignUp";
 
-        // Purpose Validation
-        if (purpose.Equals("SignUp", StringComparison.OrdinalIgnoreCase))
+        // Normalise to the exact strings register / reset-password look up.
+        if (purpose.Equals("SignUp", StringComparison.OrdinalIgnoreCase)) purpose = "SignUp";
+        else if (purpose.Equals("ForgotPassword", StringComparison.OrdinalIgnoreCase)) purpose = "ForgotPassword";
+        else return BadRequest(new { message = "Invalid OTP purpose." });
+
+        var cooldownKey = $"otp-sent:{purpose}:{email}";
+        if (_cache.TryGetValue(cooldownKey, out _))
+            return StatusCode(StatusCodes.Status429TooManyRequests,
+                new { message = "A code was sent a moment ago. Wait a minute before asking for another." });
+
+        if (purpose == "SignUp")
         {
             var existingUser = await _userManager.FindByEmailAsync(email);
             if (existingUser != null)
                 return BadRequest(new { message = "An account with this email already exists. Please sign in." });
         }
-        else if (purpose.Equals("ForgotPassword", StringComparison.OrdinalIgnoreCase))
-        {
-            var existingUser = await _userManager.FindByEmailAsync(email);
-            if (existingUser == null)
-                return BadRequest(new { message = "No registered account found with this email." });
-        }
         else
         {
-            return BadRequest(new { message = "Invalid OTP purpose." });
+            // Same answer whether or not the address is registered, so this endpoint cannot be used to
+            // find out who has an account. Unknown addresses simply receive nothing.
+            var existingUser = await _userManager.FindByEmailAsync(email);
+            if (existingUser == null)
+            {
+                _logger.LogInformation("Password reset code requested for an unregistered address");
+                _cache.Set(cooldownKey, true, OtpResendCooldown);
+                return Ok(new { message = "If an account exists for this email, a verification code has been sent." });
+            }
         }
 
         // Invalidate previous active OTPs for this email and purpose
@@ -340,6 +382,8 @@ public class AuthController : ControllerBase
 
         _context.OtpRecords.Add(otpRecord);
         await _context.SaveChangesAsync();
+        _cache.Set(cooldownKey, true, OtpResendCooldown);
+        _cache.Remove(OtpFailuresKey(purpose, email));
 
         // Dispatch Email via Brevo
         var emailSent = await _brevoEmailService.SendOtpEmailAsync(email, code, purpose);
@@ -348,7 +392,12 @@ public class AuthController : ControllerBase
             return StatusCode(500, new { message = "Failed to send verification email. Please try again." });
         }
 
-        return Ok(new { message = "Verification code sent to your email." });
+        return Ok(new
+        {
+            message = purpose == "ForgotPassword"
+                ? "If an account exists for this email, a verification code has been sent."
+                : "Verification code sent to your email."
+        });
     }
 
     [HttpPost("register")]
@@ -370,7 +419,8 @@ public class AuthController : ControllerBase
             .FirstOrDefaultAsync();
 
         if (validOtp == null)
-            return BadRequest(new { message = "Invalid or expired verification code." });
+            return await RejectOtpAsync("SignUp", email);
+        _cache.Remove(OtpFailuresKey("SignUp", email));
 
         // Mark OTP as used
         validOtp.IsUsed = true;
@@ -408,11 +458,7 @@ public class AuthController : ControllerBase
         await _context.SaveChangesAsync();
 
         var token = await _tokenService.CreateTokenAsync(user);
-        var refreshToken = _tokenService.GenerateRefreshToken();
-
-        user.RefreshToken = refreshToken;
-        user.RefreshTokenExpiry = DateTime.UtcNow.AddDays(7);
-        await _userManager.UpdateAsync(user);
+        var (refreshToken, _) = await IssueRefreshTokenAsync(user);
 
         return Ok(new
         {
@@ -442,7 +488,8 @@ public class AuthController : ControllerBase
             .FirstOrDefaultAsync();
 
         if (validOtp == null)
-            return BadRequest(new { message = "Invalid or expired verification code." });
+            return await RejectOtpAsync("ForgotPassword", email);
+        _cache.Remove(OtpFailuresKey("ForgotPassword", email));
 
         // Mark OTP as used
         validOtp.IsUsed = true;
@@ -461,8 +508,50 @@ public class AuthController : ControllerBase
             return BadRequest(new { message = firstErr });
         }
 
+        // A reset usually means the old password may be known to someone else: sign out every device.
+        user.RefreshToken = null;
+        user.RefreshTokenExpiry = null;
+        await _userManager.UpdateAsync(user);
+
         return Ok(new { message = "Password reset successfully. You can now sign in with your new password." });
     }
+
+    private static string OtpFailuresKey(string purpose, string email) => $"otp-fail:{purpose}:{email}";
+
+    /// <summary>
+    /// Counts a wrong or expired code. A 6-digit code would otherwise fall to guessing within its
+    /// 10 minutes, so after <see cref="MaxOtpAttempts"/> misses every open code for the address is
+    /// cancelled and the user has to request a new one.
+    /// </summary>
+    private async Task<IActionResult> RejectOtpAsync(string purpose, string email)
+    {
+        var key = OtpFailuresKey(purpose, email);
+        var failures = _cache.TryGetValue(key, out int n) ? n + 1 : 1;
+
+        if (failures < MaxOtpAttempts)
+        {
+            _cache.Set(key, failures, TimeSpan.FromMinutes(15));
+            return BadRequest(new { message = "Invalid or expired verification code." });
+        }
+
+        _cache.Remove(key);
+        await _context.OtpRecords
+            .Where(o => o.Email == email && o.Purpose == purpose && !o.IsUsed)
+            .ExecuteUpdateAsync(set => set.SetProperty(o => o.IsUsed, true));
+        _logger.LogWarning("Cancelled open {Purpose} codes after {Count} wrong attempts", purpose, MaxOtpAttempts);
+
+        return BadRequest(new { message = "Too many incorrect codes. Request a new verification code." });
+    }
+}
+
+/// <summary>Named rate-limit policies (registered in Program.cs).</summary>
+public static class RateLimitPolicies
+{
+    /// <summary>Sign-in, registration and token endpoints: per client IP.</summary>
+    public const string Auth = "auth";
+
+    /// <summary>Sending verification emails: stricter, per client IP.</summary>
+    public const string Otp = "otp";
 }
 
 

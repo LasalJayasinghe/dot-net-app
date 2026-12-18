@@ -188,6 +188,11 @@ public class PortfolioHistoryPointDto
     public decimal ValueUsdt { get; set; }
     public decimal ProfitLossLkr { get; set; }
     public decimal ProfitLossUsdt { get; set; }
+    /// <summary>
+    /// Stocks portfolios, daily ranges only: what the starting value would be worth had it tracked the
+    /// ASPI instead (start value × ASPI close that day ÷ ASPI close on the first day). Null otherwise.
+    /// </summary>
+    public decimal? BenchmarkLkr { get; set; }
 }
 
 public class PortfolioHistoryDto
@@ -200,6 +205,10 @@ public class PortfolioHistoryDto
     /// (09:30–14:30 Colombo, weekdays), so consecutive points can be a night or a weekend apart.
     /// </summary>
     public bool MarketHours { get; set; }
+    /// <summary>"ASPI" when the points carry <see cref="PortfolioHistoryPointDto.BenchmarkLkr"/>, else null.</summary>
+    public string? Benchmark { get; set; }
+    /// <summary>The benchmark's own change over the range, in percent (compare with ChangePercent).</summary>
+    public decimal? BenchmarkChangePercent { get; set; }
     public decimal StartValueLkr { get; set; }
     public decimal EndValueLkr { get; set; }
     public decimal ChangeLkr { get; set; }
