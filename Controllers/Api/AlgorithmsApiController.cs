@@ -44,7 +44,7 @@ public class AlgorithmsApiController : ControllerBase
                 s.id, s.name, s.description, s.category, s.pair, s.timeframe, s.status,
                 s.totalPnl, s.totalPnlPct, s.winRate, s.activeSignals, s.totalTrades, s.currentSignal, s.lastUpdated,
                 s.totalFees, s.feeRate, s.realizedPnl, s.unrealizedPnl, s.equity, s.cash, s.initialBalance,
-                s.startedAt, s.btcStartPrice, s.btcPrice, s.btcHoldValue, s.btcHoldPnlPct, s.vsBtc, s.vsBtcPct,
+                s.startedAt, s.btcStartPrice, s.btcPrice, s.btcHoldValue, s.btcHoldPnlPct, s.vsBtc, s.vsBtcPct, s.copyOf,
                 indicators = strategy.Indicators(),
                 signals = BuildSignals(state),
                 trade = BuildOpenTrade(state, strategy, fee),
@@ -76,7 +76,8 @@ public class AlgorithmsApiController : ControllerBase
         decimal totalFees, decimal feeRate, decimal realizedPnl, decimal unrealizedPnl, decimal equity,
         decimal cash, decimal initialBalance,
         DateTime startedAt, decimal? btcStartPrice, decimal? btcPrice, decimal? btcHoldValue, decimal? btcHoldPnlPct,
-        decimal? vsBtc, decimal? vsBtcPct);
+        decimal? vsBtc, decimal? vsBtcPct,
+        string? copyOf);
 
     private Summary BuildSummary(BotState state, ITradingStrategy strategy, decimal feeRate)
     {
@@ -135,7 +136,9 @@ public class AlgorithmsApiController : ControllerBase
             btcHoldValue: btcHoldValue,
             btcHoldPnlPct: btcHoldPnlPct,
             vsBtc: vsBtc,
-            vsBtcPct: vsBtcPct);
+            vsBtcPct: vsBtcPct,
+            // Id of the original bot for a fresh-start copy, null for originals.
+            copyOf: strategy.CopyOf());
     }
 
     private static IEnumerable<object> BuildSignals(BotState state) =>
