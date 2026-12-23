@@ -32,6 +32,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<HoldingAlertSettings> HoldingAlertSettings { get; set; } = null!;
     public DbSet<HoldingAlertEvent> HoldingAlertEvents { get; set; } = null!;
     public DbSet<DailyBriefingSettings> DailyBriefingSettings { get; set; } = null!;
+    public DbSet<StockScreen> StockScreens { get; set; } = null!;
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -368,6 +369,22 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
         {
             entity.ToTable("DailyBriefingSettings");
             entity.HasIndex(s => s.UserId).IsUnique();
+            entity.Property(s => s.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP(6)");
+
+            entity.HasOne(s => s.User)
+                .WithMany()
+                .HasForeignKey(s => s.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // ── Saved stock screens (StockScreenJob) ────────────────────────────
+        builder.Entity<StockScreen>(entity =>
+        {
+            entity.ToTable("StockScreens");
+            entity.HasIndex(s => s.UserId);
+            entity.Property(s => s.CriteriaJson).HasColumnType("text");
+            entity.Property(s => s.LastMatchesJson).HasColumnType("text");
+            entity.Property(s => s.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP(6)");
             entity.Property(s => s.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP(6)");
 
             entity.HasOne(s => s.User)
