@@ -29,6 +29,10 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<CseMarketDaily> CseMarketDaily { get; set; } = null!;
     public DbSet<CseSecurity> CseSecurities { get; set; } = null!;
     public DbSet<CseFinancialReport> CseFinancialReports { get; set; } = null!;
+    public DbSet<HoldingAlertSettings> HoldingAlertSettings { get; set; } = null!;
+    public DbSet<HoldingAlertEvent> HoldingAlertEvents { get; set; } = null!;
+    public DbSet<DailyBriefingSettings> DailyBriefingSettings { get; set; } = null!;
+    public DbSet<StockScreen> StockScreens { get; set; } = null!;
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -328,6 +332,65 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
             entity.ToTable("CseFinancialReports");
             entity.HasIndex(r => r.CseReportId).IsUnique();
             entity.HasIndex(r => new { r.Symbol, r.PeriodEnd });
+        });
+
+        // ── Smarter alerts on holdings (HoldingAlertJob) ─────────────────────
+        builder.Entity<HoldingAlertSettings>(entity =>
+        {
+            entity.ToTable("HoldingAlertSettings");
+            entity.HasIndex(s => s.UserId).IsUnique();
+            entity.Property(s => s.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP(6)");
+
+            entity.HasOne(s => s.User)
+                .WithMany()
+                .HasForeignKey(s => s.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<HoldingAlertEvent>(entity =>
+        {
+            entity.ToTable("HoldingAlertEvents");
+            entity.Property(e => e.Kind).HasConversion<string>().HasMaxLength(30);
+
+            // The de-duplication guard: one notification per event.
+            entity.HasIndex(e => new { e.UserId, e.Symbol, e.Kind, e.DedupeKey }).IsUnique();
+
+            // Serves the dashboard's "recent holding alerts" feed.
+            entity.HasIndex(e => new { e.UserId, e.SentAt });
+
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(e => e.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // ── Morning portfolio briefing (DailyBriefingJob) ───────────────────
+        builder.Entity<DailyBriefingSettings>(entity =>
+        {
+            entity.ToTable("DailyBriefingSettings");
+            entity.HasIndex(s => s.UserId).IsUnique();
+            entity.Property(s => s.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP(6)");
+
+            entity.HasOne(s => s.User)
+                .WithMany()
+                .HasForeignKey(s => s.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // ── Saved stock screens (StockScreenJob) ────────────────────────────
+        builder.Entity<StockScreen>(entity =>
+        {
+            entity.ToTable("StockScreens");
+            entity.HasIndex(s => s.UserId);
+            entity.Property(s => s.CriteriaJson).HasColumnType("text");
+            entity.Property(s => s.LastMatchesJson).HasColumnType("text");
+            entity.Property(s => s.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP(6)");
+            entity.Property(s => s.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP(6)");
+
+            entity.HasOne(s => s.User)
+                .WithMany()
+                .HasForeignKey(s => s.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

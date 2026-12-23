@@ -101,3 +101,22 @@ To re-enable one, add its registration back in `Program.cs`.
 
 To add a strategy, subclass `TradingStrategyBase`, declare its `Feeds`, and register it in `Program.cs` as
 `ITradingStrategy`. The engine subscribes to its streams and the Algorithms view lists it automatically.
+
+## In-app backtests (`/api/backtests`)
+
+`POST /api/backtests/run` replays a strategy over past prices with the live bots' own classes:
+a fresh strategy instance, a `StrategyContext` and a `PaperAccount`, warm-up candles before the start
+with trading off (exactly like the engine's startup replay). Nothing is saved.
+
+- **Crypto:** every candle-only strategy above, active or retired (`GET /api/backtests/strategies`).
+  Candles come from Binance's public klines API and are cached for 6 hours. Cost per side is
+  `PaperTrading__FeeRate` + 0.05% slippage, as in the research. One run may load at most 150,000 candles
+  (e.g. the 1m grid bot: about 3 months).
+- **CSE:** two daily strategies for any stock with stored `CsePriceDaily` history: SMA 50/200 trend and
+  an RSI(14) dip buyer (buy < 30, sell > 60). Cost per side is the CSE 1.12%.
+- **Benchmark:** buy and hold of the strategy's coin (BTC for multi-coin strategies) or the stock, bought
+  at the first close and valued after the exit cost.
+- **Result:** final equity, return, annualized return, max drawdown, trades, win rate, fees, time invested,
+  a daily equity curve against buy and hold (≤ 400 points) and the latest 200 trades.
+- Order-book, trade-flow and funding strategies, and the adaptive grid (it picks coins from live volume),
+  can't be replayed from candles and aren't offered.

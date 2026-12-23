@@ -13,10 +13,14 @@
 | Dividend payment date in news | Existing | News endpoints include `dividendPaymentDate`; CSE news prioritizes payment-date items |
 | Binance WebSocket | Existing | BinanceService integration |
 | Alerts | Existing | Alert configuration and background processing (`AlertJob.cs`) |
+| Smarter alerts on holdings | New | `HoldingAlertJob` notifies on daily moves, volume spikes, 52-week highs/lows, new dividends and news for held securities; switches at `GET/PUT /api/holding-alerts/settings`, history at `GET /api/holding-alerts/events` |
+| Daily portfolio briefing | New | `DailyBriefingJob` sends each user's morning summary (net worth, biggest moves, dividends coming, news on holdings) by Telegram and push at their Colombo time; `GET/PUT /api/briefing/settings`, `GET /api/briefing/preview`, `POST /api/briefing/send-test` |
+| Saved stock screens | New | Filter every CSE stock on price, P/E, P/BV, dividend yield, ROE, debt/equity, market cap, turnover and distance from the 52-week high (`/api/screens`); `StockScreenJob` alerts after each trading day when a stock newly matches a saved screen |
+| Yearly income report | New | `GET /api/reports/income?year=&basis=tax|calendar&format=json|csv`: estimated CSE dividends with withholding tax, realized gains and losses, and fees, per currency; CSV download |
 | Telegram | Existing | TelegramService sends alerts |
 | Trading strategies | Existing | EMA/RSI logic implemented in `TradingBotService` / `EmaRsiStrategy` |
 | Historical data | Missing / Partial | No extensive historical charting backend endpoints identified |
-| Backtesting | Missing / Partial | Paper trading / Simulation logic is incomplete, currently only partially implemented in `TradingBotService` |
+| Backtesting | Existing | `POST /api/backtests/run` replays a strategy (the live bots' classes and paper account) over past Binance candles or stored CSE daily prices and compares it with buy and hold; `GET /api/backtests/strategies` lists what can be run |
 | Dashboard | Existing | React SPA frontend provides modern dashboard |
 | Logging | Existing | Serilog implemented |
 | Background services | Existing | `AlertJob.cs` evaluates alerts in the background |
