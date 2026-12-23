@@ -106,13 +106,14 @@ public class VolatilitySwingStrategyTests
     {
         var path = new Path().Flat(100, 12)  // buy price 98
             .Flat(120, 52)                   // price runs away; 98 never fills
-            .Add(120, 120, 117.6m, 118);     // dip to the new buy price (2% under 120)
+            .Add(120, 120, 117.5m, 118);     // dip through the new buy price (2% under 120)
         var bot = new VolatilitySwingStrategy(Fast());
 
         var r = Run(bot, path);
 
         Assert.Equal(1, r.Buys);
-        Assert.Equal(117.6m, r.Trades.Single().Price);
+        // The hourly average is a hair under 120 after the jump, so the buy price is ~117.6.
+        Assert.InRange(r.Trades.Single().Price, 117.59m, 117.61m);
     }
 
     [Fact]
