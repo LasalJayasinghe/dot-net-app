@@ -83,6 +83,7 @@ public class BacktestService
         Crypto(() => new EmaTrendCrossStrategy(), true);
         Crypto(() => new DcaStrategy(), true);
         Crypto(() => new GridStrategy(), true);
+        Crypto(() => new VolatilitySwingStrategy(), false);
         Crypto(() => new EmaCrossStrategy(), false);
         Crypto(() => new MacdStrategy(), false);
         Crypto(() => new DonchianBreakoutStrategy(), false);
