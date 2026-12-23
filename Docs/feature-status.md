@@ -14,6 +14,7 @@
 | Binance WebSocket | Existing | BinanceService integration |
 | Alerts | Existing | Alert configuration and background processing (`AlertJob.cs`) |
 | Smarter alerts on holdings | New | `HoldingAlertJob` notifies on daily moves, volume spikes, 52-week highs/lows, new dividends and news for held securities; switches at `GET/PUT /api/holding-alerts/settings`, history at `GET /api/holding-alerts/events` |
+| Daily portfolio briefing | New | `DailyBriefingJob` sends each user's morning summary (net worth, biggest moves, dividends coming, news on holdings) by Telegram and push at their Colombo time; `GET/PUT /api/briefing/settings`, `GET /api/briefing/preview`, `POST /api/briefing/send-test` |
 | Telegram | Existing | TelegramService sends alerts |
 | Trading strategies | Existing | EMA/RSI logic implemented in `TradingBotService` / `EmaRsiStrategy` |
 | Historical data | Missing / Partial | No extensive historical charting backend endpoints identified |

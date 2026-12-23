@@ -144,6 +144,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<dotnetApp.Application.Services.PortfolioInsightsService>();
         services.AddScoped<dotnetApp.Application.Services.PortfolioSnapshotService>();
         services.AddScoped<dotnetApp.Application.Services.HoldingAlerts.HoldingAlertService>();
+        services.AddScoped<dotnetApp.Application.Services.Briefing.DailyBriefingService>();
         return services;
     }
 
@@ -235,6 +236,8 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<AlertJob>();
         // Smarter alerts on holdings (moves, volume, 52-week range, dividends, news)
         services.AddHostedService<HoldingAlertJob>();
+        // Morning portfolio briefing (Telegram + push) at each user's chosen time
+        services.AddHostedService<DailyBriefingJob>();
         services.AddHostedService<CseDividendJob>();
         services.AddHostedService<CseHistoryJob>();
         return services;
