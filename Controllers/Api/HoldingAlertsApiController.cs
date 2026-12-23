@@ -112,17 +112,17 @@ public class HoldingAlertsApiController : ControllerBase
             .Where(e => e.UserId == userId && e.SentAt >= since)
             .OrderByDescending(e => e.SentAt)
             .Take(limit)
-            .Select(e => new
-            {
-                id = e.Id,
-                symbol = e.Symbol,
-                kind = e.Kind.ToString(),
-                title = e.Title,
-                body = e.Body,
-                sentAt = e.SentAt,
-            })
             .ToListAsync();
 
-        return Ok(events);
+        return Ok(events.Select(e => new
+        {
+            id = e.Id,
+            symbol = e.Symbol,
+            kind = e.Kind.ToString(),
+            title = e.Title,
+            body = e.Body,
+            // Stored as UTC; MySQL hands it back unmarked, so mark it for the "Z" in the JSON.
+            sentAt = DateTime.SpecifyKind(e.SentAt, DateTimeKind.Utc),
+        }));
     }
 }
