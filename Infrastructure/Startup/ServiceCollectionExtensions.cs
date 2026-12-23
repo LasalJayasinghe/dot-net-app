@@ -145,6 +145,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<dotnetApp.Application.Services.PortfolioSnapshotService>();
         services.AddScoped<dotnetApp.Application.Services.HoldingAlerts.HoldingAlertService>();
         services.AddScoped<dotnetApp.Application.Services.Briefing.DailyBriefingService>();
+        services.AddScoped<dotnetApp.Application.Services.Screens.StockScreenService>();
         return services;
     }
 
@@ -238,6 +239,8 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<HoldingAlertJob>();
         // Morning portfolio briefing (Telegram + push) at each user's chosen time
         services.AddHostedService<DailyBriefingJob>();
+        // Saved stock screens: daily "new matches" alerts after the CSE close
+        services.AddHostedService<StockScreenJob>();
         services.AddHostedService<CseDividendJob>();
         services.AddHostedService<CseHistoryJob>();
         return services;
