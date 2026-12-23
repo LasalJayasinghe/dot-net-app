@@ -146,6 +146,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<dotnetApp.Application.Services.HoldingAlerts.HoldingAlertService>();
         services.AddScoped<dotnetApp.Application.Services.Briefing.DailyBriefingService>();
         services.AddScoped<dotnetApp.Application.Services.Screens.StockScreenService>();
+        services.AddScoped<dotnetApp.Application.Services.Reports.IncomeReportService>();
         return services;
     }
 
