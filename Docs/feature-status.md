@@ -19,7 +19,7 @@
 | Telegram | Existing | TelegramService sends alerts |
 | Trading strategies | Existing | EMA/RSI logic implemented in `TradingBotService` / `EmaRsiStrategy` |
 | Historical data | Missing / Partial | No extensive historical charting backend endpoints identified |
-| Backtesting | Missing / Partial | Paper trading / Simulation logic is incomplete, currently only partially implemented in `TradingBotService` |
+| Backtesting | Existing | `POST /api/backtests/run` replays a strategy (the live bots' classes and paper account) over past Binance candles or stored CSE daily prices and compares it with buy and hold; `GET /api/backtests/strategies` lists what can be run |
 | Dashboard | Existing | React SPA frontend provides modern dashboard |
 | Logging | Existing | Serilog implemented |
 | Background services | Existing | `AlertJob.cs` evaluates alerts in the background |
