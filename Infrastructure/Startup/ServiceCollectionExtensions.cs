@@ -146,6 +146,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<dotnetApp.Application.Services.HoldingAlerts.HoldingAlertService>();
         services.AddScoped<dotnetApp.Application.Services.Briefing.DailyBriefingService>();
         services.AddScoped<dotnetApp.Application.Services.Screens.StockScreenService>();
+        services.AddScoped<dotnetApp.Application.Services.Reports.IncomeReportService>();
         return services;
     }
 
@@ -160,6 +161,9 @@ public static class ServiceCollectionExtensions
         return services;
     }
 
+    /// <summary>Id suffix of the fresh-start bot copies ("grid-btc" → "grid-btc-fresh"). Changing it starts new copies.</summary>
+    private const string FreshCopySuffix = "fresh";
+
     /// <summary>
     /// Paper-trading engine: every ITradingStrategy below runs as its own bot ($1,000 paper account each,
     /// Binance fee on both sides). State: PaperTrading/{id}.json. Config: PaperTrading__FeeRate,
@@ -168,17 +172,32 @@ public static class ServiceCollectionExtensions
     /// </summary>
     public static IServiceCollection AddTradingEngine(this IServiceCollection services)
     {
-        services.AddSingleton<ITradingStrategy>(_ => new dotnetApp.Application.Trading.Strategies.TrendRotationStrategy(
-            dotnetApp.Application.Trading.Strategies.TrendRotationSettings.Balanced));
-        services.AddSingleton<ITradingStrategy>(_ => new dotnetApp.Application.Trading.Strategies.TrendRotationStrategy(
-            dotnetApp.Application.Trading.Strategies.TrendRotationSettings.Calm));
-        services.AddSingleton<ITradingStrategy, dotnetApp.Application.Trading.Strategies.EmaTrendCrossStrategy>();
-        services.AddSingleton<ITradingStrategy, dotnetApp.Application.Trading.Strategies.DcaStrategy>();
-        services.AddSingleton<ITradingStrategy, dotnetApp.Application.Trading.Strategies.GridStrategy>();
-        // Adaptive grid on the top-50 liquid USDT pairs (AG-1 rules; research: Docs/adaptive-grid.md). Runs beside the plain
-        // BTC grid so the two can be compared on live prices. Its pairs are resolved from Binance at startup and daily.
-        services.AddSingleton<ITradingStrategy>(_ => new dotnetApp.Application.Trading.Strategies.AdaptiveGridStrategy(
-            dotnetApp.Application.Trading.Strategies.AdaptiveGridSettings.Default));
+        // One factory per bot, so each fresh-start copy below gets its own new strategy instance.
+        Func<ITradingStrategy>[] bots =
+        [
+            () => new dotnetApp.Application.Trading.Strategies.TrendRotationStrategy(
+                dotnetApp.Application.Trading.Strategies.TrendRotationSettings.Balanced),
+            () => new dotnetApp.Application.Trading.Strategies.TrendRotationStrategy(
+                dotnetApp.Application.Trading.Strategies.TrendRotationSettings.Calm),
+            () => new dotnetApp.Application.Trading.Strategies.EmaTrendCrossStrategy(),
+            () => new dotnetApp.Application.Trading.Strategies.DcaStrategy(),
+            () => new dotnetApp.Application.Trading.Strategies.GridStrategy(),
+            // Adaptive grid on the top-50 liquid USDT pairs (AG-1 rules; research: Docs/adaptive-grid.md). Runs beside the plain
+            // BTC grid so the two can be compared on live prices. Its pairs are resolved from Binance at startup and daily.
+            () => new dotnetApp.Application.Trading.Strategies.AdaptiveGridStrategy(
+                dotnetApp.Application.Trading.Strategies.AdaptiveGridSettings.Default),
+        ];
+
+        foreach (var make in bots)
+        {
+            services.AddSingleton<ITradingStrategy>(_ => make());
+
+            // Fresh-start copy, listed right after its original: same rules, its own $1,000 account from the day it first
+            // runs (Dec 2026, after the BTC drop left the originals holding positions bought higher up). Compares the two
+            // through the next bear and bull markets. State: PaperTrading/{id}-fresh.json; the originals are untouched.
+            services.AddSingleton<ITradingStrategy>(_ => StrategyCopy.Create(make(), FreshCopySuffix, "fresh start"));
+        }
+
         services.AddSingleton<TradingEngine>();
         // Backtests replay the same strategy classes over past Binance / CSE prices (on request, nothing stored).
         services.AddScoped<dotnetApp.Application.Trading.Backtest.BacktestService>();
