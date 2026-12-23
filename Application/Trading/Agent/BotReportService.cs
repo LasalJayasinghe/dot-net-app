@@ -43,7 +43,7 @@ public sealed class BotReportService
     public JsonElement? GetStrategyState(string id)
     {
         var bot = _engine.Find(id);
-        return bot?.Read((_, strategy, _) => Snap(strategy is IStrategyIntrospection s
+        return bot?.Read((_, strategy, _) => Snap(strategy.Unwrap() is IStrategyIntrospection s
             ? s.Describe()
             : new { message = "This strategy doesn't expose internal state; see indicators in get_bot.", indicators = strategy.Indicators() }));
     }
@@ -120,6 +120,7 @@ public sealed class BotReportService
         {
             id = strategy.Id,
             name = strategy.Name,
+            copyOf = strategy.CopyOf(),
             pair = strategy.Pair,
             timeframe = strategy.Timeframe,
             status = state.IsEnabled ? "RUNNING" : "STOPPED",

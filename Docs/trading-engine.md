@@ -66,6 +66,19 @@ Backtest highlights (0.10% fee + 0.05% slippage per side):
 Multi-coin bots (`trend-rotation-*`) can hold several coins at once; every holding shows under `positions` in
 `GET /api/algorithms/{id}`. Their minimum-hold and cooldown timers are saved in the bot's JSON (`StrategyState`).
 
+### Fresh-start copies (`*-fresh`)
+Every active bot (the adaptive grid too) also runs a second time as `{id}-fresh`, e.g. `grid-btc-fresh`, listed right
+after its original. Added in December 2026, after the BTC drop left the originals holding positions bought higher up.
+
+- Same rules and feeds as the original, but a separate strategy instance (`StrategyCopy`) with its own state file
+  `PaperTrading/{id}-fresh.json`: full starting balance, no positions, no grid levels or DCA schedule carried over, and
+  its own BTC buy-and-hold benchmark from the day it first runs.
+- The originals are not changed in any way. Comparing each pair shows how the same rules do from a high entry
+  (original) and from the post-drop price (copy) through the next bear and bull markets.
+- `GET /api/algorithms` and the agent API return `copyOf` (the original's id) for a copy, `null` for an original.
+- To start another round later, change `FreshCopySuffix` in `ServiceCollectionExtensions` (new ids → new files). Old
+  copy files stay on disk and are simply no longer loaded.
+
 ### Retired (not registered; classes kept for backtests)
 | Id | Why it was retired (2-year backtest, BTC buy & hold −28%) |
 |---|---|
