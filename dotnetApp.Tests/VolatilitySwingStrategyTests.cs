@@ -102,6 +102,23 @@ public class VolatilitySwingStrategyTests
     }
 
     [Fact]
+    public void After_a_stop_and_a_rally_it_goes_back_to_normal_buy_prices()
+    {
+        var path = new Path().Flat(100, 12)
+            .Add(100, 100, 98, 98)          // lot 1 at 98
+            .Add(98, 98, 92, 92)            // stop at 93.1
+            .Flat(110, 60)                  // rallies; the re-entry price (below the stop) never fills
+            .Add(110, 110, 107.5m, 108);    // dips through the normal buy price (2% under 110)
+        var bot = new VolatilitySwingStrategy(Fast());
+
+        var r = Run(bot, path);
+
+        Assert.Equal(2, r.Buys);
+        var rebuy = r.Trades.Where(t => t.Side == "BUY").OrderBy(t => t.Time).Last();
+        Assert.InRange(rebuy.Price, 107.79m, 107.81m);
+    }
+
+    [Fact]
     public void A_stale_buy_price_is_reset_from_current_prices_after_48_hours()
     {
         var path = new Path().Flat(100, 12)  // buy price 98

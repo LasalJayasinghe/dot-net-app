@@ -229,6 +229,9 @@ public sealed class VolatilitySwingStrategy : TradingStrategyBase, IStrategyIntr
         if (_buyPrice is not null && c.CloseTime - _buySetAt >= TimeSpan.FromHours(_s.BuyExpiryHours))
         {
             _buyPrice = null;
+            // The lower re-entry price after a stop gets one window; if it didn't fill, go back to normal buy prices
+            // (otherwise a rally after a stop would leave the bot waiting below the old stop for good).
+            if (_cooldownUntil is not { } cd || c.CloseTime >= cd) _reentryCap = null;
             changed = true;
         }
         if (_buyPrice is null && _lots.Count < _s.MaxLots)
