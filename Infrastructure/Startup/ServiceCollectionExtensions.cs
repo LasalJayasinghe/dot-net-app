@@ -144,6 +144,9 @@ public static class ServiceCollectionExtensions
         services.AddScoped<dotnetApp.Application.Services.PortfolioInsightsService>();
         services.AddScoped<dotnetApp.Application.Services.PortfolioSnapshotService>();
         services.AddScoped<dotnetApp.Application.Services.HoldingAlerts.HoldingAlertService>();
+        services.AddScoped<dotnetApp.Application.Services.Briefing.DailyBriefingService>();
+        services.AddScoped<dotnetApp.Application.Services.Screens.StockScreenService>();
+        services.AddScoped<dotnetApp.Application.Services.Reports.IncomeReportService>();
         return services;
     }
 
@@ -178,6 +181,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ITradingStrategy>(_ => new dotnetApp.Application.Trading.Strategies.AdaptiveGridStrategy(
             dotnetApp.Application.Trading.Strategies.AdaptiveGridSettings.Default));
         services.AddSingleton<TradingEngine>();
+        // Backtests replay the same strategy classes over past Binance / CSE prices (on request, nothing stored).
+        services.AddScoped<dotnetApp.Application.Trading.Backtest.BacktestService>();
         // Read-only bot views for outside agents (Claude Code via MCP at /mcp, REST at /api/agent/bots). Off unless
         // Agent__ApiKey (≥ 32 chars) is set.
         services.AddSingleton<dotnetApp.Application.Trading.Agent.BotReportService>();
@@ -235,6 +240,10 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<AlertJob>();
         // Smarter alerts on holdings (moves, volume, 52-week range, dividends, news)
         services.AddHostedService<HoldingAlertJob>();
+        // Morning portfolio briefing (Telegram + push) at each user's chosen time
+        services.AddHostedService<DailyBriefingJob>();
+        // Saved stock screens: daily "new matches" alerts after the CSE close
+        services.AddHostedService<StockScreenJob>();
         services.AddHostedService<CseDividendJob>();
         services.AddHostedService<CseHistoryJob>();
         return services;
