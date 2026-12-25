@@ -74,6 +74,7 @@ The goals of this project are:
 - **Recent API Additions**
   - `GET /api/dividends/symbol/{symbol}`: dividend records per stock symbol
   - `GET /api/news` and `GET /api/news/symbol/{symbol}` now include dividend payment date metadata when available
+  - `GET /api/guide` and `PUT /api/guide`: per-user welcome guide state (`status`: completed, skipped or later; `showOnStart` preference) for the dashboard's feature tour
 
 ---
 
