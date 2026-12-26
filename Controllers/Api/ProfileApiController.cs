@@ -28,15 +28,7 @@ public class ProfileApiController : ControllerBase
         if (profile == null)
             return NotFound(new { message = "Profile not found" });
 
-        return Ok(new ProfileDto
-        {
-            FirstName = profile.FirstName,
-            LastName = profile.LastName,
-            Bio = profile.Bio,
-            TelegramId = profile.TelegramId,
-            Username = profile.User?.UserName,
-            Email = profile.User?.Email
-        });
+        return Ok(ToDto(profile));
     }
 
     [HttpPut]
@@ -52,15 +44,7 @@ public class ProfileApiController : ControllerBase
         if (updatedProfile == null)
             return NotFound(new { message = "Profile not found" });
 
-        return Ok(new ProfileDto
-        {
-            FirstName = updatedProfile.FirstName,
-            LastName = updatedProfile.LastName,
-            Bio = updatedProfile.Bio,
-            TelegramId = updatedProfile.TelegramId,
-            Username = updatedProfile.User?.UserName,
-            Email = updatedProfile.User?.Email
-        });
+        return Ok(ToDto(updatedProfile));
     }
 
     [HttpPut]
@@ -77,14 +61,77 @@ public class ProfileApiController : ControllerBase
         if (updatedProfile == null)
             return NotFound(new { message = "Profile not found" });
 
-        return Ok(new ProfileDto
-        {
-            FirstName = updatedProfile.FirstName,
-            LastName = updatedProfile.LastName,
-            Bio = updatedProfile.Bio,
-            TelegramId = updatedProfile.TelegramId,
-            Username = updatedProfile.User?.UserName,
-            Email = updatedProfile.User?.Email
-        });
+        return Ok(ToDto(updatedProfile));
     }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // POST /api/profile/avatar  (multipart form, field "file")
+    // ─────────────────────────────────────────────────────────────────────────
+
+    [HttpPost("avatar")]
+    // Rejects oversized uploads before the body is buffered; the 2 MB check in AvatarImage runs after.
+    [RequestSizeLimit(AvatarImage.MaxBytes + 64 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = AvatarImage.MaxBytes + 64 * 1024)]
+    public async Task<IActionResult> UploadAvatar(IFormFile? file, CancellationToken cancellationToken)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+        if (string.IsNullOrEmpty(userId))
+            return Unauthorized(new { message = "Invalid token - user id missing" });
+
+        if (file == null || file.Length == 0)
+            return BadRequest(new { message = AvatarImage.Message(AvatarImage.Rejection.Empty) });
+
+        if (file.Length > AvatarImage.MaxBytes)
+            return BadRequest(new { message = AvatarImage.Message(AvatarImage.Rejection.TooLarge) });
+
+        byte[] data;
+        using (var buffer = new MemoryStream((int)file.Length))
+        {
+            await file.CopyToAsync(buffer, cancellationToken);
+            data = buffer.ToArray();
+        }
+
+        var (dataUrl, reason) = AvatarImage.ToDataUrl(data);
+        if (dataUrl == null)
+            return BadRequest(new { message = AvatarImage.Message(reason) });
+
+        var profile = await _profileRepository.UpdateAvatarAsync(userId, dataUrl, cancellationToken);
+
+        if (profile == null)
+            return NotFound(new { message = "Profile not found" });
+
+        return Ok(ToDto(profile));
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // DELETE /api/profile/avatar  (back to initials)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    [HttpDelete("avatar")]
+    public async Task<IActionResult> RemoveAvatar(CancellationToken cancellationToken)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+        if (string.IsNullOrEmpty(userId))
+            return Unauthorized(new { message = "Invalid token - user id missing" });
+
+        var profile = await _profileRepository.UpdateAvatarAsync(userId, null, cancellationToken);
+
+        if (profile == null)
+            return NotFound(new { message = "Profile not found" });
+
+        return Ok(ToDto(profile));
+    }
+
+    private static ProfileDto ToDto(Profile profile) => new()
+    {
+        FirstName = profile.FirstName,
+        LastName = profile.LastName,
+        Bio = profile.Bio,
+        TelegramId = profile.TelegramId,
+        Username = profile.User?.UserName,
+        Email = profile.User?.Email,
+        AvatarUrl = string.IsNullOrEmpty(profile.AvatarUrl) ? null : profile.AvatarUrl,
+    };
 }
