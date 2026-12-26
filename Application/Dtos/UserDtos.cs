@@ -14,6 +14,11 @@ public class ProfileDto
     public string? Username { get; set; }
     public string? TelegramId { get; set; }
 
+    /// <summary>
+    /// The profile picture as a data URL, or null when none is set. Read-only: PUT /api/profile
+    /// ignores it; use POST and DELETE /api/profile/avatar to change it.
+    /// </summary>
+    public string? AvatarUrl { get; set; }
 }
 
 public class UpdateTelegramIdDto

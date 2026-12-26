@@ -58,6 +58,21 @@ public class ProfileRepository
         return profile;
     }
 
+    /// <summary>Sets or clears (null) the profile picture. Returns null when the user has no profile.</summary>
+    public async Task<Profile?> UpdateAvatarAsync(string userId, string? avatarDataUrl, CancellationToken cancellationToken)
+    {
+        var profile = await _db.Profiles
+            .Include(p => p.User)
+            .FirstOrDefaultAsync(p => p.UserId == userId, cancellationToken);
+
+        if (profile == null)
+            return null;
+
+        profile.AvatarUrl = avatarDataUrl;
+        await _db.SaveChangesAsync(cancellationToken);
+        return profile;
+    }
+
     public async Task AddProfileAsync(Profile profile)
     {
         _db.Profiles.Add(profile);
