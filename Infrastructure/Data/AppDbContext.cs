@@ -33,6 +33,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<HoldingAlertEvent> HoldingAlertEvents { get; set; } = null!;
     public DbSet<DailyBriefingSettings> DailyBriefingSettings { get; set; } = null!;
     public DbSet<StockScreen> StockScreens { get; set; } = null!;
+    public DbSet<UserGuideState> UserGuideStates { get; set; } = null!;
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -390,6 +391,19 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
             entity.HasOne(s => s.User)
                 .WithMany()
                 .HasForeignKey(s => s.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // ── Welcome guide (feature tour) progress ───────────────────────────
+        builder.Entity<UserGuideState>(entity =>
+        {
+            entity.ToTable("UserGuideStates");
+            entity.HasIndex(g => g.UserId).IsUnique();
+            entity.Property(g => g.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP(6)");
+
+            entity.HasOne(g => g.User)
+                .WithMany()
+                .HasForeignKey(g => g.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
     }

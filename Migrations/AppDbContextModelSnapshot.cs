@@ -1423,6 +1423,43 @@ namespace dotnetApp.Migrations
                     b.ToTable("StockScreens", (string)null);
                 });
 
+            modelBuilder.Entity("dotnetApp.Domain.Entities.UserGuideState", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<bool>("ShowOnStart")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("varchar(16)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("datetime(6)")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP(6)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("varchar(255)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId")
+                        .IsUnique();
+
+                    b.ToTable("UserGuideStates", (string)null);
+                });
+
             modelBuilder.Entity("dotnetApp.OtpRecord", b =>
                 {
                     b.Property<int>("Id")
@@ -1629,6 +1666,17 @@ namespace dotnetApp.Migrations
                 });
 
             modelBuilder.Entity("dotnetApp.Domain.Entities.StockScreen", b =>
+                {
+                    b.HasOne("ApplicationUser", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("dotnetApp.Domain.Entities.UserGuideState", b =>
                 {
                     b.HasOne("ApplicationUser", "User")
                         .WithMany()
