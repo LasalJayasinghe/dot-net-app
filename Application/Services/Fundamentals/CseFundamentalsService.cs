@@ -330,7 +330,7 @@ public class CseFundamentalsService
     /// Trailing 12-month EPS = this year-to-date + last full year − the same year-to-date a year earlier.
     /// A year-end report (12-month YTD) is already trailing.
     /// </summary>
-    private static (decimal? Value, FundamentalStatus Status, string Note) TrailingEps(List<CseFinancialReport> reports)
+    internal static (decimal? Value, FundamentalStatus Status, string Note) TrailingEps(List<CseFinancialReport> reports)
     {
         var latest = reports.FirstOrDefault(r => r.EpsYtdCurrent != null && r.EpsYtdMonths != null);
         if (latest == null)

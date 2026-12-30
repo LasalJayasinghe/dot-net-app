@@ -34,6 +34,8 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<DailyBriefingSettings> DailyBriefingSettings { get; set; } = null!;
     public DbSet<StockScreen> StockScreens { get; set; } = null!;
     public DbSet<UserGuideState> UserGuideStates { get; set; } = null!;
+    public DbSet<StockRecommendation> StockRecommendations { get; set; } = null!;
+    public DbSet<RecommendationRun> RecommendationRuns { get; set; } = null!;
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -392,6 +394,25 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
                 .WithMany()
                 .HasForeignKey(s => s.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // ── CSE recommendations (RecommendationJob) ─────────────────────────
+        builder.Entity<StockRecommendation>(entity =>
+        {
+            entity.ToTable("StockRecommendations");
+            entity.Property(r => r.Kind).HasConversion<string>().HasMaxLength(20);
+            entity.Property(r => r.Status).HasConversion<string>().HasMaxLength(20);
+            entity.Property(r => r.Verdict).HasConversion<string>().HasMaxLength(10);
+            entity.HasIndex(r => new { r.Status, r.Kind });
+            entity.HasIndex(r => new { r.SessionDate, r.Kind });
+            entity.HasIndex(r => new { r.UserId, r.SessionDate });
+            entity.HasIndex(r => r.Symbol);
+        });
+
+        builder.Entity<RecommendationRun>(entity =>
+        {
+            entity.ToTable("RecommendationRuns");
+            entity.HasIndex(r => r.SessionDate).IsUnique();
         });
 
         // ── Welcome guide (feature tour) progress ───────────────────────────

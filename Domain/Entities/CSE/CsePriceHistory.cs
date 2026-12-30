@@ -140,6 +140,13 @@ public class CseSecurity
     [MaxLength(255)]
     public string? Name { get; set; }
 
+    /// <summary>
+    /// Sector name, set by an admin (<c>PUT /api/admin/recommendations/sectors</c>); null when unknown.
+    /// The recommendation engine caps open picks per sector when this is filled.
+    /// </summary>
+    [MaxLength(100)]
+    public string? Sector { get; set; }
+
     public DateOnly FirstSeen { get; set; }
     public DateOnly LastSeen { get; set; }
 
