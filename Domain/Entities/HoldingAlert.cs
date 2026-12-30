@@ -58,6 +58,15 @@ public enum HoldingAlertKind
     FiftyTwoWeekLow = 4,
     Dividend = 5,
     News = 6,
+
+    /// <summary>A saved CSE pick's price reached its buy price.</summary>
+    PickBuyZone = 7,
+
+    /// <summary>A saved CSE pick reached its target sell price.</summary>
+    PickTarget = 8,
+
+    /// <summary>A saved CSE pick broke its stop-loss.</summary>
+    PickStop = 9,
 }
 
 /// <summary>

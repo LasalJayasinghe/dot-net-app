@@ -147,6 +147,9 @@ public static class ServiceCollectionExtensions
         services.AddScoped<dotnetApp.Application.Services.Briefing.DailyBriefingService>();
         services.AddScoped<dotnetApp.Application.Services.Screens.StockScreenService>();
         services.AddScoped<dotnetApp.Application.Services.Reports.IncomeReportService>();
+        services.AddOptions<dotnetApp.Application.Services.Recommendations.RecommendationOptions>()
+            .BindConfiguration(dotnetApp.Application.Services.Recommendations.RecommendationOptions.Section);
+        services.AddScoped<dotnetApp.Application.Services.Recommendations.RecommendationService>();
         return services;
     }
 
@@ -264,6 +267,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<StockScreenJob>();
         services.AddHostedService<CseDividendJob>();
         services.AddHostedService<CseHistoryJob>();
+        services.AddHostedService<RecommendationJob>();
         return services;
     }
 

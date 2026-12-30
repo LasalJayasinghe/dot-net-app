@@ -54,6 +54,15 @@ namespace dotnetApp.Jobs
                 _logger.LogError(ex, "Error fetching dividends on startup run.");
             }
 
+            try
+            {
+                await BackfillHistoryAsync(stoppingToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(ex, "Error backfilling dividend history.");
+            }
+
             var timer = new PeriodicTimer(Interval);
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
@@ -68,7 +77,48 @@ namespace dotnetApp.Jobs
             }
         }
 
-        private async Task FetchAndStoreDividendsAsync(CancellationToken ct)
+        /// <summary>Years of dividend history kept (long-term hold picks need 3 full years plus one to spot a cut).</summary>
+        private const int HistoryYears = 4;
+
+        /// <summary>
+        /// One-time backfill: until stored dividends reach back <see cref="HistoryYears"/> years, walks
+        /// back through past announcements a month at a time. No news articles are made for old
+        /// announcements. If cse.lk serves nothing that old, the table simply stays as it is.
+        /// </summary>
+        private async Task BackfillHistoryAsync(CancellationToken ct)
+        {
+            DateTime? earliest;
+            using (var scope = _services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                earliest = await db.Dividends.MinAsync(d => (DateTime?)d.DateOfAnnouncement, ct);
+            }
+
+            var stopAt = DateTime.UtcNow.Date.AddYears(-HistoryYears);
+            if (earliest != null && earliest.Value <= stopAt.AddDays(31)) return;
+
+            var to = (earliest ?? DateTime.UtcNow).Date;
+            _logger.LogInformation("Backfilling dividend announcements from {To:yyyy-MM-dd} back to {StopAt:yyyy-MM-dd}.", to, stopAt);
+            while (to > stopAt && !ct.IsCancellationRequested)
+            {
+                var from = to.AddDays(-30);
+                try
+                {
+                    await FetchAndStoreDividendsAsync(ct, from, to, includeNews: false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Dividend backfill window {From:yyyy-MM-dd}–{To:yyyy-MM-dd} failed; skipping it.", from, to);
+                }
+                to = from;
+                await Task.Delay(TimeSpan.FromSeconds(3), ct); // cse.lk is a shared public site
+            }
+        }
+
+        private Task FetchAndStoreDividendsAsync(CancellationToken ct) =>
+            FetchAndStoreDividendsAsync(ct, DateTime.UtcNow.AddDays(-7), DateTime.UtcNow, includeNews: true);
+
+        private async Task FetchAndStoreDividendsAsync(CancellationToken ct, DateTime fromDate, DateTime toDate, bool includeNews)
         {
             _logger.LogInformation("Starting CSE dividend fetch cycle...");
 
@@ -77,7 +127,7 @@ namespace dotnetApp.Jobs
             client.DefaultRequestHeaders.Add("accept", "application/json, text/plain, */*");
 
             // 1. Get list of approved dividend announcements
-            var ids = await FetchAnnouncementIdsAsync(client, ct);
+            var ids = await FetchAnnouncementIdsAsync(client, fromDate, toDate, ct);
             if (ids.Count == 0)
             {
                 return;
@@ -114,7 +164,7 @@ namespace dotnetApp.Jobs
             foreach (var announcement in announcements)
             {
                 UpsertDividend(db, announcement, existingDividends);
-                UpsertNews(db, announcement, existingNews);
+                if (includeNews) UpsertNews(db, announcement, existingNews);
             }
 
             await db.SaveChangesAsync(ct);
@@ -124,13 +174,13 @@ namespace dotnetApp.Jobs
                 announcements.Count);
         }
 
-        private async Task<List<string>> FetchAnnouncementIdsAsync(HttpClient client, CancellationToken ct)
+        private async Task<List<string>> FetchAnnouncementIdsAsync(HttpClient client, DateTime fromDate, DateTime toDate, CancellationToken ct)
         {
             var listContent = new FormUrlEncodedContent(new[]
             {
                 new KeyValuePair<string, string>("type", "SCRIP DIVIDEND"),
-                new KeyValuePair<string, string>("fromDate", DateTime.UtcNow.AddDays(-7).ToString("yyyy-MM-dd")),
-                new KeyValuePair<string, string>("toDate", DateTime.UtcNow.ToString("yyyy-MM-dd")),
+                new KeyValuePair<string, string>("fromDate", fromDate.ToString("yyyy-MM-dd")),
+                new KeyValuePair<string, string>("toDate", toDate.ToString("yyyy-MM-dd")),
                 new KeyValuePair<string, string>("announcementCategories", "CASH DIVIDEND")
             });
 

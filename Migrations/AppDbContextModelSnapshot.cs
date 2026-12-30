@@ -1008,6 +1008,10 @@ namespace dotnetApp.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("varchar(255)");
 
+                    b.Property<string>("Sector")
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
+
                     b.Property<int>("StockId")
                         .HasColumnType("int");
 
@@ -1373,6 +1377,183 @@ namespace dotnetApp.Migrations
                     b.HasIndex("PublishedAt");
 
                     b.ToTable("NewsArticles", (string)null);
+                });
+
+            modelBuilder.Entity("dotnetApp.Domain.Entities.RecommendationRun", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("Graded")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Notes")
+                        .HasColumnType("text");
+
+                    b.Property<int>("PicksCreated")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("RanAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<int>("ReviewsCreated")
+                        .HasColumnType("int");
+
+                    b.Property<string>("RuleVersion")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.Property<DateOnly>("SessionDate")
+                        .HasColumnType("date");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionDate")
+                        .IsUnique();
+
+                    b.ToTable("RecommendationRuns", (string)null);
+                });
+
+            modelBuilder.Entity("dotnetApp.Domain.Entities.StockRecommendation", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<decimal?>("AspiAtClose")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<decimal?>("AspiAtCreate")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<decimal?>("AspiAtEntry")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<decimal?>("AspiReturnPercent")
+                        .HasColumnType("decimal(9,4)");
+
+                    b.Property<bool?>("BeatAspi")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<DateOnly?>("BuyBy")
+                        .HasColumnType("date");
+
+                    b.Property<decimal?>("BuyPrice")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<string>("CloseReason")
+                        .HasMaxLength(200)
+                        .HasColumnType("varchar(200)");
+
+                    b.Property<DateOnly?>("ClosedOn")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Confidence")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("varchar(10)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<decimal?>("DividendPerShareAtCreate")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<decimal?>("DividendsReceived")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<DateOnly?>("EnteredOn")
+                        .HasColumnType("date");
+
+                    b.Property<decimal?>("EntryPrice")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<decimal?>("ExitPrice")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<DateOnly?>("HoldUntil")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.Property<decimal?>("NetGainAtTargetPercent")
+                        .HasColumnType("decimal(9,4)");
+
+                    b.Property<decimal?>("NetLossAtStopPercent")
+                        .HasColumnType("decimal(9,4)");
+
+                    b.Property<decimal?>("NetReturnPercent")
+                        .HasColumnType("decimal(9,4)");
+
+                    b.Property<decimal>("PriceAtCreate")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<string>("ReasonsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("RuleVersion")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.Property<int>("Score")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Sector")
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
+
+                    b.Property<DateOnly>("SessionDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.Property<decimal?>("StopLoss")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.Property<decimal?>("TargetPrice")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("UserId")
+                        .HasMaxLength(255)
+                        .HasColumnType("varchar(255)");
+
+                    b.Property<string>("Verdict")
+                        .HasMaxLength(10)
+                        .HasColumnType("varchar(10)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Symbol");
+
+                    b.HasIndex("SessionDate", "Kind");
+
+                    b.HasIndex("Status", "Kind");
+
+                    b.HasIndex("UserId", "SessionDate");
+
+                    b.ToTable("StockRecommendations", (string)null);
                 });
 
             modelBuilder.Entity("dotnetApp.Domain.Entities.StockScreen", b =>
