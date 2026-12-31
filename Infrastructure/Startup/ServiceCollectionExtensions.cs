@@ -150,6 +150,9 @@ public static class ServiceCollectionExtensions
         services.AddOptions<dotnetApp.Application.Services.Recommendations.RecommendationOptions>()
             .BindConfiguration(dotnetApp.Application.Services.Recommendations.RecommendationOptions.Section);
         services.AddScoped<dotnetApp.Application.Services.Recommendations.RecommendationService>();
+        services.AddOptions<dotnetApp.Application.Services.Recommendations.Crypto.CryptoRecommendationOptions>()
+            .BindConfiguration(dotnetApp.Application.Services.Recommendations.Crypto.CryptoRecommendationOptions.Section);
+        services.AddScoped<dotnetApp.Application.Services.Recommendations.Crypto.CryptoRecommendationService>();
         return services;
     }
 
@@ -268,6 +271,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<CseDividendJob>();
         services.AddHostedService<CseHistoryJob>();
         services.AddHostedService<RecommendationJob>();
+        services.AddHostedService<CryptoRecommendationJob>();
         return services;
     }
 

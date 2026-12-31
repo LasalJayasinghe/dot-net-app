@@ -36,6 +36,8 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<UserGuideState> UserGuideStates { get; set; } = null!;
     public DbSet<StockRecommendation> StockRecommendations { get; set; } = null!;
     public DbSet<RecommendationRun> RecommendationRuns { get; set; } = null!;
+    public DbSet<CryptoRecommendation> CryptoRecommendations { get; set; } = null!;
+    public DbSet<CryptoRecommendationRun> CryptoRecommendationRuns { get; set; } = null!;
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -413,6 +415,22 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
         {
             entity.ToTable("RecommendationRuns");
             entity.HasIndex(r => r.SessionDate).IsUnique();
+        });
+
+        // ── Crypto recommendations (CryptoRecommendationJob) ────────────────
+        builder.Entity<CryptoRecommendation>(entity =>
+        {
+            entity.ToTable("CryptoRecommendations");
+            entity.Property(r => r.Status).HasConversion<string>().HasMaxLength(20);
+            entity.HasIndex(r => r.Status);
+            entity.HasIndex(r => new { r.CandleDate, r.Symbol });
+            entity.HasIndex(r => r.Symbol);
+        });
+
+        builder.Entity<CryptoRecommendationRun>(entity =>
+        {
+            entity.ToTable("CryptoRecommendationRuns");
+            entity.HasIndex(r => r.CandleDate).IsUnique();
         });
 
         // ── Welcome guide (feature tour) progress ───────────────────────────

@@ -18,6 +18,7 @@
 | Saved stock screens | New | Filter every CSE stock on price, P/E, P/BV, dividend yield, ROE, debt/equity, market cap, turnover and distance from the 52-week high (`/api/screens`); `StockScreenJob` alerts after each trading day when a stock newly matches a saved screen |
 | Yearly income report | New | `GET /api/reports/income?year=&basis=tax|calendar&format=json|csv`: estimated CSE dividends with withholding tax, realized gains and losses, and fees, per currency; CSV download |
 | CSE recommendations | New | `RecommendationJob` makes short-term trade picks, 3–5 year dividend holds and holding reviews after each session, saves them, grades them after fees against the ASPI, and alerts on saved picks; nothing is traded (`/api/recommendations`, Docs/recommendations.md) |
+| Crypto recommendations | New | `CryptoRecommendationJob` makes daily trade picks for every liquid Binance USDT coin (buy, target, stop-loss, gain after fees), saves them, grades them against Bitcoin, and alerts on saved picks from live prices; nothing is traded (`/api/crypto-recommendations`, Docs/crypto-recommendations.md) |
 | Telegram | Existing | TelegramService sends alerts |
 | Trading strategies | Existing | EMA/RSI logic implemented in `TradingBotService` / `EmaRsiStrategy` |
 | Historical data | Missing / Partial | No extensive historical charting backend endpoints identified |
