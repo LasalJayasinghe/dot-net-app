@@ -687,6 +687,169 @@ namespace dotnetApp.Migrations
                     b.ToTable("WatchlistItems", (string)null);
                 });
 
+            modelBuilder.Entity("dotnetApp.Domain.Entities.CryptoRecommendation", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("BaseAsset")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.Property<bool?>("BeatBtc")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<decimal?>("BtcAtClose")
+                        .HasColumnType("decimal(28,10)");
+
+                    b.Property<decimal?>("BtcAtCreate")
+                        .HasColumnType("decimal(28,10)");
+
+                    b.Property<decimal?>("BtcAtEntry")
+                        .HasColumnType("decimal(28,10)");
+
+                    b.Property<decimal?>("BtcReturnPercent")
+                        .HasColumnType("decimal(9,4)");
+
+                    b.Property<DateOnly>("BuyBy")
+                        .HasColumnType("date");
+
+                    b.Property<decimal>("BuyPrice")
+                        .HasColumnType("decimal(28,10)");
+
+                    b.Property<DateOnly>("CandleDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("CloseReason")
+                        .HasMaxLength(200)
+                        .HasColumnType("varchar(200)");
+
+                    b.Property<DateOnly?>("ClosedOn")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Confidence")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("varchar(10)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateOnly?>("EnteredOn")
+                        .HasColumnType("date");
+
+                    b.Property<decimal?>("EntryPrice")
+                        .HasColumnType("decimal(28,10)");
+
+                    b.Property<decimal?>("ExitPrice")
+                        .HasColumnType("decimal(28,10)");
+
+                    b.Property<DateOnly?>("HoldUntil")
+                        .HasColumnType("date");
+
+                    b.Property<decimal>("MedianQuoteVolume")
+                        .HasColumnType("decimal(20,2)");
+
+                    b.Property<decimal>("NetGainAtTargetPercent")
+                        .HasColumnType("decimal(9,4)");
+
+                    b.Property<decimal>("NetLossAtStopPercent")
+                        .HasColumnType("decimal(9,4)");
+
+                    b.Property<decimal?>("NetReturnPercent")
+                        .HasColumnType("decimal(9,4)");
+
+                    b.Property<decimal>("PriceAtCreate")
+                        .HasColumnType("decimal(28,10)");
+
+                    b.Property<string>("ReasonsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("RuleVersion")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.Property<int>("Score")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.Property<decimal>("StopLoss")
+                        .HasColumnType("decimal(28,10)");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)");
+
+                    b.Property<decimal>("TargetPrice")
+                        .HasColumnType("decimal(28,10)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Status");
+
+                    b.HasIndex("Symbol");
+
+                    b.HasIndex("CandleDate", "Symbol");
+
+                    b.ToTable("CryptoRecommendations", (string)null);
+                });
+
+            modelBuilder.Entity("dotnetApp.Domain.Entities.CryptoRecommendationRun", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateOnly>("CandleDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("CoinsLiquid")
+                        .HasColumnType("int");
+
+                    b.Property<int>("CoinsScanned")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Graded")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Notes")
+                        .HasColumnType("text");
+
+                    b.Property<int>("PicksCreated")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("RanAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("RuleVersion")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CandleDate")
+                        .IsUnique();
+
+                    b.ToTable("CryptoRecommendationRuns", (string)null);
+                });
+
             modelBuilder.Entity("dotnetApp.Domain.Entities.CseFinancialReport", b =>
                 {
                     b.Property<int>("Id")

@@ -255,6 +255,76 @@ public sealed class BinanceMarketClient
         return ranked.OrderByDescending(r => r.QuoteVolume).Take(count).Select(r => r.Symbol).ToList();
     }
 
+    /// <summary>One spot pair for crypto recommendations: its coin, price step and 24h traded value.</summary>
+    public sealed record SpotPair(string Symbol, string BaseAsset, decimal TickSize, decimal QuoteVolume24h);
+
+    /// <summary>
+    /// Every trading spot pair quoted in <paramref name="quote"/>, busiest first, with its price step (tick
+    /// size). Left out like <see cref="GetTopSymbolsAsync"/>: the given bases, leveraged tokens, and bases that
+    /// trade only against <paramref name="quote"/> (tokenized equities, pegged tokens).
+    /// </summary>
+    public async Task<List<SpotPair>> GetSpotUniverseAsync(string quote, IReadOnlyCollection<string> excludeBases, CancellationToken ct)
+    {
+        var client = _http.CreateClient("binance");
+        var quotesByBase = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var tradable = new Dictionary<string, (string Base, decimal Tick)>(StringComparer.Ordinal);
+
+        using (var info = await JsonDocument.ParseAsync(
+                   await client.GetStreamAsync(RestBase + "/api/v3/exchangeInfo?permissions=SPOT", ct), cancellationToken: ct))
+        {
+            foreach (var s in info.RootElement.GetProperty("symbols").EnumerateArray())
+            {
+                if (s.GetProperty("status").GetString() != "TRADING") continue;
+                var b = s.GetProperty("baseAsset").GetString()!;
+                var q = s.GetProperty("quoteAsset").GetString()!;
+                if (!quotesByBase.TryGetValue(b, out var set)) quotesByBase[b] = set = new HashSet<string>(StringComparer.Ordinal);
+                set.Add(q);
+                if (q != quote || (s.TryGetProperty("isSpotTradingAllowed", out var spot) && !spot.GetBoolean())) continue;
+
+                var tick = 0m;
+                if (s.TryGetProperty("filters", out var filters))
+                {
+                    foreach (var f in filters.EnumerateArray())
+                    {
+                        if (f.GetProperty("filterType").GetString() != "PRICE_FILTER") continue;
+                        tick = Dec(f.GetProperty("tickSize"));
+                        break;
+                    }
+                }
+                tradable[s.GetProperty("symbol").GetString()!] = (b, tick);
+            }
+        }
+
+        using var tickers = await JsonDocument.ParseAsync(
+            await client.GetStreamAsync(RestBase + "/api/v3/ticker/24hr?type=MINI", ct), cancellationToken: ct);
+        var pairs = new List<SpotPair>();
+        foreach (var t in tickers.RootElement.EnumerateArray())
+        {
+            var sym = t.GetProperty("symbol").GetString()!;
+            if (!tradable.TryGetValue(sym, out var p)) continue;
+            if (excludeBases.Contains(p.Base, StringComparer.OrdinalIgnoreCase)) continue;
+            if (p.Base.EndsWith("UP") || p.Base.EndsWith("DOWN") || p.Base.EndsWith("BULL") || p.Base.EndsWith("BEAR")) continue;
+            if (!quotesByBase.TryGetValue(p.Base, out var qs) || qs.Count < 2) continue;
+            pairs.Add(new SpotPair(sym, p.Base, p.Tick, Dec(t.GetProperty("quoteVolume"))));
+        }
+        return pairs.OrderByDescending(p => p.QuoteVolume24h).ToList();
+    }
+
+    /// <summary>Latest trade price of every spot pair (one request), by symbol.</summary>
+    public async Task<Dictionary<string, decimal>> GetLastPricesAsync(CancellationToken ct)
+    {
+        var client = _http.CreateClient("binance");
+        using var doc = await JsonDocument.ParseAsync(
+            await client.GetStreamAsync(RestBase + "/api/v3/ticker/price", ct), cancellationToken: ct);
+        var prices = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in doc.RootElement.EnumerateArray())
+        {
+            var price = Dec(t.GetProperty("price"));
+            if (price > 0) prices[t.GetProperty("symbol").GetString()!] = price;
+        }
+        return prices;
+    }
+
     /// <summary>When the pair started trading: the open time of its first daily kline.</summary>
     public async Task<DateTime?> GetListingDateAsync(string symbol, CancellationToken ct)
     {
